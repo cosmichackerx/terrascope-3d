@@ -1,10 +1,54 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Compass, Layers, Navigation, Radio } from 'lucide-react';
+import { Anchor, ArrowRight, CloudLightning, Compass, Layers, Navigation, Radio, Sparkles, Zap } from 'lucide-react';
+
+export type LaunchScenarioId =
+  | 'carrier-trap'
+  | 'storm-approach'
+  | 'night-aurora'
+  | 'mach-freeflight';
+
+const QUICK_SCENARIOS: ReadonlyArray<{
+  id: LaunchScenarioId;
+  title: string;
+  subtitle: string;
+  icon: typeof Anchor;
+  accent: string;
+}> = [
+  {
+    id: 'carrier-trap',
+    title: 'Carrier Trap',
+    subtitle: 'CVN-78 final & wires',
+    icon: Anchor,
+    accent: 'text-sky-300 border-sky-400/35 hover:border-sky-300/65',
+  },
+  {
+    id: 'storm-approach',
+    title: 'Storm Approach',
+    subtitle: 'Lightning & radar sweep',
+    icon: CloudLightning,
+    accent: 'text-amber-300 border-amber-400/35 hover:border-amber-300/65',
+  },
+  {
+    id: 'night-aurora',
+    title: 'Aurora Night',
+    subtitle: 'Northern lights & stars',
+    icon: Sparkles,
+    accent: 'text-emerald-300 border-emerald-400/35 hover:border-emerald-300/65',
+  },
+  {
+    id: 'mach-freeflight',
+    title: 'Mach 1 Jet',
+    subtitle: 'F-16 + AI wingman',
+    icon: Zap,
+    accent: 'text-violet-300 border-violet-400/35 hover:border-violet-300/65',
+  },
+];
 
 interface OrbitalSplashProps {
   ready: boolean;
   onLaunchStart?: () => void;
   onEnter: () => void;
+  onSelectScenario?: (scenario: LaunchScenarioId) => void;
 }
 
 const READINESS_STAGES = [
@@ -53,7 +97,12 @@ function quadBezier(
  * Uses a single lightweight DPR-capped 2D canvas + GPU-only CSS transform/opacity
  * transitions (zero CPU-heavy SVG stroke-dashoffset or SMIL animateMotion repaints).
  */
-export function OrbitalSplash({ ready, onLaunchStart, onEnter }: OrbitalSplashProps) {
+export function OrbitalSplash({
+  ready,
+  onLaunchStart,
+  onEnter,
+  onSelectScenario,
+}: OrbitalSplashProps) {
   const [progress, setProgress] = useState(28);
   const [launching, setLaunching] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -71,14 +120,18 @@ export function OrbitalSplash({ ready, onLaunchStart, onEnter }: OrbitalSplashPr
     return () => window.clearInterval(timer);
   }, [ready]);
 
-  const handleLaunch = () => {
+  const handleLaunch = (scenario?: LaunchScenarioId) => {
     if (launchingRef.current) return;
     launchingRef.current = true;
     setLaunching(true);
     onLaunchStart?.();
     window.setTimeout(() => {
-      onEnter();
-    }, 620);
+      if (scenario && onSelectScenario) {
+        onSelectScenario(scenario);
+      } else {
+        onEnter();
+      }
+    }, 520);
   };
 
   useEffect(() => {
@@ -568,7 +621,7 @@ export function OrbitalSplash({ ready, onLaunchStart, onEnter }: OrbitalSplashPr
         <div className="flex flex-col items-center gap-5 w-full max-w-xs">
           <button
             type="button"
-            onClick={handleLaunch}
+            onClick={() => handleLaunch()}
             disabled={launching}
             data-testid="launch-explorer-btn"
             className="group relative inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 active:bg-sky-600 text-slate-950 font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap shadow-[0_0_28px_rgba(56,189,248,0.28)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
@@ -605,6 +658,31 @@ export function OrbitalSplash({ ready, onLaunchStart, onEnter }: OrbitalSplashPr
             </div>
           </div>
         </div>
+
+        {onSelectScenario && (
+          <div
+            data-testid="launch-scenarios-grid"
+            className="mt-7 w-full max-w-xl grid grid-cols-2 sm:grid-cols-4 gap-2"
+          >
+            {QUICK_SCENARIOS.map((sc) => {
+              const Icon = sc.icon;
+              return (
+                <button
+                  key={sc.id}
+                  type="button"
+                  disabled={launching}
+                  onClick={() => handleLaunch(sc.id)}
+                  data-testid={`scenario-card-${sc.id}`}
+                  className={`group flex flex-col items-start gap-1 px-3 py-2.5 rounded-xl bg-slate-950/65 hover:bg-slate-900/85 border transition-colors text-left cursor-pointer backdrop-blur-md ${sc.accent}`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <div className="text-xs font-semibold text-white leading-tight">{sc.title}</div>
+                  <div className="text-[10px] text-slate-400 leading-tight">{sc.subtitle}</div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

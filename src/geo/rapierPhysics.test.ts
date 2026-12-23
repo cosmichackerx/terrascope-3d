@@ -4,10 +4,13 @@ import { computeAirportSceneryGeometry, WORLD_AIRPORTS } from './airports';
 import { createInitialFleet, DEFAULT_PILOT_INPUT } from './fleet';
 import {
   classifySurfaceGrip,
+  computeWaveBuoyancySample,
+  DEFAULT_THERMAL_STATE,
   getRapierStatus,
   initRapierPhysics,
   isRapierReady,
   RapierVehiclePhysicsWorld,
+  stepTireAndBrakeThermals,
 } from './rapierPhysics';
 import type { TrackedVehicle } from './types';
 
@@ -134,6 +137,69 @@ test('Rapier 2-wheel bike suspension and aircraft touchdown gear bounce stay bou
     assert.ok(tdOut.impactImpulseNs > 0);
     assert.ok(Math.abs(tdOut.suspPitchDeg) <= 3.5);
     assert.ok(Math.abs(tdOut.suspRollDeg) <= 3.5);
+  } finally {
+    world.dispose();
+  }
+});
+
+test('stepTireAndBrakeThermals models brake heat fade, airflow cooling, and wet aquaplaning', () => {
+  // Heavy high-speed braking heats brakes and induces fade
+  let th = { ...DEFAULT_THERMAL_STATE };
+  for (let i = 0; i < 60; i++) {
+    th = stepTireAndBrakeThermals(th, {
+      grounded: true,
+      speedMps: 45,
+      braking: true,
+      surfaceType: 'dry-tarmac',
+      dtSec: 0.1,
+    });
+  }
+  assert.ok(th.brakeTempC > 420, `expected hot brakes > 420°C, got ${th.brakeTempC}`);
+  assert.ok(th.brakeFadeFactor < 1.0, `expected brake fade < 1.0, got ${th.brakeFadeFactor}`);
+  assert.equal(th.aquaplaneActive, false);
+
+  // Wet tarmac at high speed triggers aquaplaning and drastic grip loss
+  const wetFast = stepTireAndBrakeThermals(DEFAULT_THERMAL_STATE, {
+    grounded: true,
+    speedMps: 36,
+    braking: false,
+    surfaceType: 'wet-tarmac',
+    dtSec: 0.1,
+    simTimeSec: 1.2,
+  });
+  assert.equal(wetFast.aquaplaneActive, true);
+  assert.ok(wetFast.effectiveGripMultiplier < 0.45);
+});
+
+test('computeWaveBuoyancySample scales storm waves above calm seas and Rapier activates boat water buoyancy', async () => {
+  const calm = computeWaveBuoyancySample({
+    lat: 37.8,
+    lng: -122.4,
+    simTimeSec: 2.1,
+    weather: 'clear',
+    submersionM: 0.4,
+  });
+  const storm = computeWaveBuoyancySample({
+    lat: 37.8,
+    lng: -122.4,
+    simTimeSec: 2.1,
+    weather: 'storm',
+    submersionM: 1.2,
+  });
+  assert.ok(Math.abs(storm.waveHeightM) > Math.abs(calm.waveHeightM));
+  assert.ok(storm.buoyancyAccelMps2 > calm.buoyancyAccelMps2);
+  assert.ok(storm.waterDragMultiplier > calm.waterDragMultiplier);
+
+  await initRapierPhysics();
+  const fleet = createInitialFleet();
+  const baseBoat = fleet.find((v) => v.type === 'boat') ?? fleet[0];
+  const boat: TrackedVehicle = { ...baseBoat, type: 'boat', lat: 37.8, lng: -122.4, aglM: 0.1 };
+  const world = new RapierVehiclePhysicsWorld();
+  try {
+    const out = world.stepVehicle(boat, DEFAULT_PILOT_INPUT, 1 / 60, 0, { weather: 'storm' });
+    assert.equal(out.active, true);
+    assert.equal(out.waterBuoyancyActive, true);
+    assert.ok(Number.isFinite(out.waveHeightM));
   } finally {
     world.dispose();
   }

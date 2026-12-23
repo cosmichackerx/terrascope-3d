@@ -20,10 +20,21 @@ export function applyAxisDeadzone(raw: number, deadzone = 0.12): number {
   return Math.max(-1, Math.min(1, Math.sign(raw) * scaled));
 }
 
+export interface GamepadAxisOptions {
+  deadzone?: number;
+  sensitivity?: number;
+  invertPitch?: boolean;
+  invertRoll?: boolean;
+}
+
 export class GamepadFlightController {
   private prevButtons: boolean[] = [];
 
-  poll(deadzone = 0.12): GamepadSnapshot {
+  poll(opts: number | GamepadAxisOptions = 0.12): GamepadSnapshot {
+    const deadzone = typeof opts === 'number' ? opts : opts.deadzone ?? 0.12;
+    const sensitivity = typeof opts === 'number' ? 1.0 : opts.sensitivity ?? 1.0;
+    const invertPitch = typeof opts === 'number' ? false : Boolean(opts.invertPitch);
+    const invertRoll = typeof opts === 'number' ? false : Boolean(opts.invertRoll);
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
       return {
         connected: false,
@@ -55,8 +66,11 @@ export class GamepadFlightController {
       };
     }
 
-    const rollAxis = applyAxisDeadzone(pad.axes[0] ?? 0, deadzone);
-    const pitchAxis = applyAxisDeadzone(-(pad.axes[1] ?? 0), deadzone);
+    const rawRoll = applyAxisDeadzone(pad.axes[0] ?? 0, deadzone) * sensitivity * (invertRoll ? -1 : 1);
+    const rawPitch =
+      applyAxisDeadzone(-(pad.axes[1] ?? 0), deadzone) * sensitivity * (invertPitch ? -1 : 1);
+    const rollAxis = Math.max(-1, Math.min(1, rawRoll));
+    const pitchAxis = Math.max(-1, Math.min(1, rawPitch));
     const sliderAxis = pad.axes[3] ?? pad.axes[2];
     const throttlePct =
       typeof sliderAxis === 'number' && Math.abs(sliderAxis) > 0.02

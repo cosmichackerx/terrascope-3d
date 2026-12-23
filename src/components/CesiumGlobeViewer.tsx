@@ -59,6 +59,13 @@ import {
   computeWindsockState,
   createRunwaySkidMark,
 } from '../geo/airportLife';
+import {
+  CARRIER_CVN_78,
+  computeMovingCarrierDeckPose,
+  deckLocalToWorld,
+  isNearCarrierDeck,
+} from '../geo/carrierOps';
+import type { WingmanState } from '../geo/wingman';
 import { classifySurfaceGrip } from '../geo/rapierPhysics';
 import { REGION_PRESETS } from '../geo/regions';
 import {
@@ -158,6 +165,7 @@ interface CesiumGlobeViewerProps {
   replayAnchorSample?: BlackboxSample | null;
   ghostApproachSamples?: BlackboxSample[] | null;
   ghostApproachSample?: BlackboxSample | null;
+  wingman?: WingmanState | null;
   spectatingPlayer?: RemotePlayerState | null;
   spectatorMode?: 'off' | 'follow' | 'tower';
   adaptiveQuality?: AdaptiveQualityProfile;
@@ -518,6 +526,7 @@ export const CesiumGlobeViewer = memo(
       replayAnchorSample = null,
       ghostApproachSamples = null,
       ghostApproachSample = null,
+      wingman = null,
       spectatingPlayer = null,
       spectatorMode = 'off',
       adaptiveQuality,
@@ -602,6 +611,12 @@ export const CesiumGlobeViewer = memo(
       Map<string, { body: Cesium.Entity; wing: Cesium.Entity; strobe: Cesium.Entity }>
     >(new Map());
     const aiLastPhaseRef = useRef<Map<string, string>>(new Map());
+    const carrierEntitiesRef = useRef<Cesium.Entity[]>([]);
+    const wingmanEntityRef = useRef<{
+      body: Cesium.Entity;
+      wing: Cesium.Entity;
+      label: Cesium.Entity;
+    } | null>(null);
     const hardLandingSparksRef = useRef<
       Array<{ entity: Cesium.Entity; bornMs: number; colorHex: string; baseRadiusM: number }>
     >([]);
@@ -791,6 +806,7 @@ export const CesiumGlobeViewer = memo(
     const replayAnchorSampleRef = useRef<BlackboxSample | null>(replayAnchorSample);
     const ghostApproachSamplesRef = useRef<BlackboxSample[] | null>(ghostApproachSamples);
     const ghostApproachSampleRef = useRef<BlackboxSample | null>(ghostApproachSample);
+    const wingmanRef = useRef<WingmanState | null>(wingman);
     const spectatingPlayerRef = useRef(spectatingPlayer);
     const spectatorModeRef = useRef(spectatorMode);
     const adaptiveQualityRef = useRef(adaptiveQuality);
@@ -820,6 +836,7 @@ export const CesiumGlobeViewer = memo(
     replayAnchorSampleRef.current = replayAnchorSample;
     ghostApproachSamplesRef.current = ghostApproachSamples;
     ghostApproachSampleRef.current = ghostApproachSample;
+    wingmanRef.current = wingman;
     spectatingPlayerRef.current = spectatingPlayer;
     spectatorModeRef.current = spectatorMode;
     adaptiveQualityRef.current = adaptiveQuality;
@@ -2167,6 +2184,12 @@ export const CesiumGlobeViewer = memo(
             viewer.entities.remove(rec.wing);
             viewer.entities.remove(rec.strobe);
           }
+          for (const ent of carrierEntitiesRef.current) viewer.entities.remove(ent);
+          if (wingmanEntityRef.current) {
+            viewer.entities.remove(wingmanEntityRef.current.body);
+            viewer.entities.remove(wingmanEntityRef.current.wing);
+            viewer.entities.remove(wingmanEntityRef.current.label);
+          }
         }
         runwaySkidEntitiesRef.current = [];
         windsockMastRef.current = null;
@@ -2174,6 +2197,8 @@ export const CesiumGlobeViewer = memo(
         airportBeaconRef.current = null;
         aiTrafficEntitiesRef.current.clear();
         aiLastPhaseRef.current.clear();
+        carrierEntitiesRef.current = [];
+        wingmanEntityRef.current = null;
         if (!viewer.isDestroyed()) {
           for (const sp of hardLandingSparksRef.current) viewer.entities.remove(sp.entity);
           if (wingtipVortexLeftRef.current) viewer.entities.remove(wingtipVortexLeftRef.current);
@@ -4402,6 +4427,181 @@ export const CesiumGlobeViewer = memo(
         }
         aiTrafficEntitiesRef.current.clear();
         aiLastPhaseRef.current.clear();
+      }
+
+      // 3D USS Horizon (CVN-78) Aircraft Carrier Battle Group Deck
+      const activeForCarrier = vehiclesRef.current.find((v) => v.id === selectedVehicleIdRef.current);
+      const nearCarrier = Boolean(
+        activeForCarrier && isNearCarrierDeck(activeForCarrier.lat, activeForCarrier.lng, 22_000),
+      );
+      if (nearCarrier && carrierEntitiesRef.current.length === 0) {
+        const deck = CARRIER_CVN_78;
+        const deckQuat = Cesium.Transforms.headingPitchRollQuaternion(
+          Cesium.Cartesian3.fromDegrees(deck.lng, deck.lat, deck.deckElevationM),
+          new Cesium.HeadingPitchRoll(
+            Cesium.Math.toRadians(deck.headingDeg - 90),
+            0,
+            0,
+          ),
+        );
+        const hull = viewer.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(deck.lng, deck.lat, deck.deckElevationM * 0.45),
+          orientation: deckQuat,
+          box: {
+            dimensions: new Cesium.Cartesian3(deck.deckLengthM - 16, deck.deckWidthM - 22, deck.deckElevationM * 0.9),
+            material: Cesium.Color.fromCssColorString('#334155'),
+          },
+        });
+        const flightDeck = viewer.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(deck.lng, deck.lat, deck.deckElevationM - 0.8),
+          orientation: deckQuat,
+          box: {
+            dimensions: new Cesium.Cartesian3(deck.deckLengthM, deck.deckWidthM, 2.2),
+            material: Cesium.Color.fromCssColorString('#1e293b'),
+            outline: true,
+            outlineColor: Cesium.Color.fromCssColorString('#cbd5e1').withAlpha(0.55),
+          },
+        });
+        const islandPos = deckLocalToWorld(-24, 29, deck);
+        const island = viewer.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(islandPos.lng, islandPos.lat, deck.deckElevationM + 13),
+          orientation: deckQuat,
+          box: {
+            dimensions: new Cesium.Cartesian3(38, 12, 26),
+            material: Cesium.Color.fromCssColorString('#475569'),
+          },
+          label: {
+            text: 'CVN-78 USS HORIZON',
+            font: '600 11px monospace',
+            fillColor: Cesium.Color.fromCssColorString('#e2e8f0'),
+            outlineColor: Cesium.Color.BLACK,
+            outlineWidth: 2,
+            style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+            pixelOffset: new Cesium.Cartesian2(0, -28),
+            distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 14000),
+          },
+        });
+        carrierEntitiesRef.current.push(hull, flightDeck, island);
+        for (const wireOffset of deck.arrestingWireOffsetsM) {
+          const leftPt = deckLocalToWorld(wireOffset, -28, deck);
+          const rightPt = deckLocalToWorld(wireOffset, 28, deck);
+          const wireEnt = viewer.entities.add({
+            polyline: {
+              positions: [
+                Cesium.Cartesian3.fromDegrees(leftPt.lng, leftPt.lat, deck.deckElevationM + 0.5),
+                Cesium.Cartesian3.fromDegrees(rightPt.lng, rightPt.lat, deck.deckElevationM + 0.5),
+              ],
+              width: 3,
+              material: Cesium.Color.fromCssColorString('#f59e0b'),
+            },
+          });
+          carrierEntitiesRef.current.push(wireEnt);
+        }
+        const catStart = deckLocalToWorld(deck.catapultStartOffsetM, 0, deck);
+        const catEnd = deckLocalToWorld(deck.catapultReleaseOffsetM, 0, deck);
+        carrierEntitiesRef.current.push(
+          viewer.entities.add({
+            polyline: {
+              positions: [
+                Cesium.Cartesian3.fromDegrees(catStart.lng, catStart.lat, deck.deckElevationM + 0.6),
+                Cesium.Cartesian3.fromDegrees(catEnd.lng, catEnd.lat, deck.deckElevationM + 0.6),
+              ],
+              width: 4,
+              material: Cesium.Color.fromCssColorString('#38bdf8'),
+            },
+          }),
+        );
+      } else if (!nearCarrier && carrierEntitiesRef.current.length > 0) {
+        for (const ent of carrierEntitiesRef.current) viewer.entities.remove(ent);
+        carrierEntitiesRef.current = [];
+      }
+
+      // Animate moving carrier deck pitch/roll/heave gently with live sea state
+      if (nearCarrier && carrierEntitiesRef.current.length >= 3) {
+        const liveDeck = computeMovingCarrierDeckPose(
+          performance.now() * 0.001,
+          environment.weather,
+          CARRIER_CVN_78,
+        );
+        const liveQuat = Cesium.Transforms.headingPitchRollQuaternion(
+          Cesium.Cartesian3.fromDegrees(liveDeck.lng, liveDeck.lat, liveDeck.deckElevationM),
+          new Cesium.HeadingPitchRoll(
+            Cesium.Math.toRadians(liveDeck.headingDeg - 90),
+            Cesium.Math.toRadians(liveDeck.deckPitchDeg),
+            Cesium.Math.toRadians(liveDeck.deckRollDeg),
+          ),
+        );
+        const [hullEnt, deckEnt, islandEnt] = carrierEntitiesRef.current;
+        hullEnt.position = new Cesium.ConstantPositionProperty(
+          Cesium.Cartesian3.fromDegrees(liveDeck.lng, liveDeck.lat, liveDeck.deckElevationM * 0.45),
+        );
+        hullEnt.orientation = new Cesium.ConstantProperty(liveQuat);
+        deckEnt.position = new Cesium.ConstantPositionProperty(
+          Cesium.Cartesian3.fromDegrees(liveDeck.lng, liveDeck.lat, liveDeck.deckElevationM - 0.8),
+        );
+        deckEnt.orientation = new Cesium.ConstantProperty(liveQuat);
+        const liveIsland = deckLocalToWorld(-24, 29, liveDeck);
+        islandEnt.position = new Cesium.ConstantPositionProperty(
+          Cesium.Cartesian3.fromDegrees(liveIsland.lng, liveIsland.lat, liveDeck.deckElevationM + 13),
+        );
+        islandEnt.orientation = new Cesium.ConstantProperty(liveQuat);
+      }
+
+      // 3D Formation Flying AI Wingman
+      const wm = wingmanRef.current;
+      if (wm?.enabled && appModeRef.current === 'pilot') {
+        const wmPos = Cesium.Cartesian3.fromDegrees(wm.lng, wm.lat, wm.altitudeM);
+        const wmQuat = Cesium.Transforms.headingPitchRollQuaternion(
+          wmPos,
+          new Cesium.HeadingPitchRoll(
+            Cesium.Math.toRadians(wm.headingDeg - 90),
+            Cesium.Math.toRadians(wm.pitchDeg),
+            Cesium.Math.toRadians(-wm.rollDeg),
+          ),
+        );
+        if (!wingmanEntityRef.current) {
+          wingmanEntityRef.current = {
+            body: viewer.entities.add({
+              position: wmPos,
+              orientation: wmQuat,
+              box: {
+                dimensions: new Cesium.Cartesian3(14.5, 2.4, 2.1),
+                material: Cesium.Color.fromCssColorString('#64748b'),
+              },
+            }),
+            wing: viewer.entities.add({
+              position: wmPos,
+              orientation: wmQuat,
+              box: {
+                dimensions: new Cesium.Cartesian3(4.6, 10.6, 0.35),
+                material: Cesium.Color.fromCssColorString('#38bdf8'),
+              },
+            }),
+            label: viewer.entities.add({
+              position: wmPos,
+              label: {
+                text: `${wm.callsign}`,
+                font: '600 10px monospace',
+                fillColor: Cesium.Color.fromCssColorString('#7dd3fc'),
+                outlineColor: Cesium.Color.BLACK,
+                outlineWidth: 2,
+                style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+                pixelOffset: new Cesium.Cartesian2(0, -18),
+              },
+            }),
+          };
+        } else {
+          wingmanEntityRef.current.body.position = new Cesium.ConstantPositionProperty(wmPos);
+          wingmanEntityRef.current.body.orientation = new Cesium.ConstantProperty(wmQuat);
+          wingmanEntityRef.current.wing.position = new Cesium.ConstantPositionProperty(wmPos);
+          wingmanEntityRef.current.wing.orientation = new Cesium.ConstantProperty(wmQuat);
+          wingmanEntityRef.current.label.position = new Cesium.ConstantPositionProperty(wmPos);
+        }
+      } else if (wingmanEntityRef.current) {
+        viewer.entities.remove(wingmanEntityRef.current.body);
+        viewer.entities.remove(wingmanEntityRef.current.wing);
+        viewer.entities.remove(wingmanEntityRef.current.label);
+        wingmanEntityRef.current = null;
       }
 
       // Direct GPU Vertex-Shader Contrails / Wingtip Vortices, Boat V-Wake & Helicopter Rotor Downwash

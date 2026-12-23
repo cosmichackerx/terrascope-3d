@@ -225,6 +225,17 @@ interface VehicleSimulatorHUDProps {
   onShareChallenge?: (scorecard: TouchdownScorecard) => string | null;
   canWatchLastReplay?: boolean;
   onWatchReplay?: (landingId: string) => void;
+  activeEmergency?: import('../geo/emergencies').ActiveEmergencyState | null;
+  onTriggerEmergency?: (type: import('../geo/emergencies').EmergencyFailureType) => void;
+  onClearEmergency?: () => void;
+  onCarrierApproach?: () => void;
+  onCatapultLaunch?: () => void;
+  wingman?: import('../geo/wingman').WingmanState | null;
+  onToggleWingman?: () => void;
+  onSetWingmanFormation?: (formation: import('../geo/wingman').WingmanFormation) => void;
+  inputBindings?: import('../geo/inputBindings').InputBindingConfig;
+  onChangeInputBindings?: (next: import('../geo/inputBindings').InputBindingConfig) => void;
+  onResetInputBindings?: () => void;
 }
 
 const CARDINALS: Record<number, string> = {
@@ -337,6 +348,17 @@ export const VehicleSimulatorHUD = memo(function VehicleSimulatorHUD({
   onShareChallenge,
   canWatchLastReplay = false,
   onWatchReplay,
+  activeEmergency = null,
+  onTriggerEmergency,
+  onClearEmergency,
+  onCarrierApproach,
+  onCatapultLaunch,
+  wingman = null,
+  onToggleWingman,
+  onSetWingmanFormation,
+  inputBindings,
+  onChangeInputBindings,
+  onResetInputBindings,
 }: VehicleSimulatorHUDProps) {
   const [hudBookmarksOpen, setHudBookmarksOpen] = useState(false);
   const [hudSettingsOpen, setHudSettingsOpen] = useState(false);
@@ -1086,6 +1108,17 @@ export const VehicleSimulatorHUD = memo(function VehicleSimulatorHUD({
         }
         onWatchReplay={onWatchReplay}
         onImportChallenge={onImportChallenge}
+        activeEmergency={activeEmergency}
+        onTriggerEmergency={onTriggerEmergency}
+        onClearEmergency={onClearEmergency}
+        onCarrierApproach={onCarrierApproach}
+        onCatapultLaunch={onCatapultLaunch}
+        wingman={wingman}
+        onToggleWingman={onToggleWingman}
+        onSetWingmanFormation={onSetWingmanFormation}
+        inputBindings={inputBindings}
+        onChangeInputBindings={onChangeInputBindings}
+        onResetInputBindings={onResetInputBindings}
       />
 
       {/* Interactive Runway Touchdown Scorecard Overlay */}

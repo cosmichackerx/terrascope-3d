@@ -109,6 +109,105 @@ export interface RapierStepOptions {
   sampleTerrainElev?: (lat: number, lng: number) => number;
 }
 
+export interface TireBrakeThermalState {
+  tireTempC: number;
+  brakeTempC: number;
+  /** 1.0 when cool, fades down to 0.42 when overheated (> 480°C) */
+  brakeFadeFactor: number;
+  /** True when rolling fast across wet/storm standing water */
+  aquaplaneActive: boolean;
+  /** Extra lateral wobble during hydroplaning (deg) */
+  aquaplaneYawJitterDeg: number;
+  /** Effective grip multiplier combining surface grip, tire heat, and aquaplaning */
+  effectiveGripMultiplier: number;
+}
+
+export const DEFAULT_THERMAL_STATE: TireBrakeThermalState = {
+  tireTempC: 24,
+  brakeTempC: 26,
+  brakeFadeFactor: 1,
+  aquaplaneActive: false,
+  aquaplaneYawJitterDeg: 0,
+  effectiveGripMultiplier: 1,
+};
+
+/**
+ * Pure thermal and aquaplaning step for tires and brakes.
+ * Braking at high speed spikes brake temperature and induces fade above 420°C;
+ * airflow cools both systems; wet standing water above threshold speed triggers aquaplaning.
+ */
+export function stepTireAndBrakeThermals(
+  prev: TireBrakeThermalState,
+  params: {
+    grounded: boolean;
+    speedMps: number;
+    braking: boolean;
+    surfaceType: SurfaceType;
+    dtSec: number;
+    simTimeSec?: number;
+  },
+): TireBrakeThermalState {
+  const dt = clamp(params.dtSec, 0.005, 0.25);
+  const ambientC = params.surfaceType === 'snow-ice' ? 0 : 22;
+  const speed = Math.max(0, params.speedMps);
+
+  // Cooling airflow increases with speed; wet/snow splashes cool faster
+  const wetCoolBonus =
+    params.surfaceType === 'wet-tarmac' ? 1.55 : params.surfaceType === 'snow-ice' ? 1.9 : 1.0;
+  const coolingRate = (0.045 + speed * 0.0022) * wetCoolBonus;
+
+  let brakeTempC = prev.brakeTempC - (prev.brakeTempC - ambientC) * coolingRate * dt;
+  let tireTempC = prev.tireTempC - (prev.tireTempC - ambientC) * (0.032 + speed * 0.0014) * wetCoolBonus * dt;
+
+  if (params.grounded) {
+    // Rolling tire warmth
+    tireTempC += speed * (params.surfaceType === 'dry-tarmac' ? 0.14 : 0.09) * dt;
+    if (params.braking && speed > 1.5) {
+      // Braking converts kinetic energy directly into rotor/pad heat
+      brakeTempC += (18 + speed * 2.9) * dt;
+      tireTempC += (4 + speed * 0.48) * dt;
+    }
+  }
+
+  brakeTempC = clamp(brakeTempC, ambientC, 780);
+  tireTempC = clamp(tireTempC, ambientC, 195);
+
+  // Brake fade begins around 420°C and bottoms at 0.42× bite near 750°C
+  const brakeFadeFactor =
+    brakeTempC <= 420
+      ? 1.0
+      : clamp(1.0 - ((brakeTempC - 420) / 330) * 0.58, 0.42, 1.0);
+
+  // Aquaplaning on wet tarmac/mud at high speed (~26 m/s = 50 kt / 94 km/h)
+  const aquaplaneActive =
+    params.grounded &&
+    params.surfaceType === 'wet-tarmac' &&
+    speed >= 26;
+
+  // Warm slick tires peak slightly above ambient; cold/overheated tires lose a little bite
+  const tireTempFactor =
+    tireTempC < 45
+      ? 0.94 + (tireTempC / 45) * 0.06
+      : tireTempC <= 115
+        ? 1.03
+        : clamp(1.03 - ((tireTempC - 115) / 100) * 0.22, 0.81, 1.03);
+
+  const aquaplaneGrip = aquaplaneActive ? 0.34 : 1.0;
+  const effectiveGripMultiplier = Number(clamp(tireTempFactor * aquaplaneGrip, 0.25, 1.05).toFixed(2));
+  const aquaplaneYawJitterDeg = aquaplaneActive
+    ? Number((Math.sin((params.simTimeSec ?? 0) * 9.5) * clamp((speed - 24) * 0.08, 0.4, 2.2)).toFixed(2))
+    : 0;
+
+  return {
+    tireTempC: Math.round(tireTempC),
+    brakeTempC: Math.round(brakeTempC),
+    brakeFadeFactor: Number(brakeFadeFactor.toFixed(2)),
+    aquaplaneActive,
+    aquaplaneYawJitterDeg,
+    effectiveGripMultiplier,
+  };
+}
+
 export interface RapierStepOutput {
   active: boolean;
   grounded: boolean;
@@ -132,6 +231,56 @@ export interface RapierStepOutput {
   collidedObstacle: string | null;
   /** Computed surface grip profile applied to Rapier friction */
   surfaceGrip: SurfaceGripInfo;
+  /** Live tire temperature, brake fade, and wet aquaplaning state */
+  thermals: TireBrakeThermalState;
+  /** True when craft is floating/ditching on water waves */
+  waterBuoyancyActive: boolean;
+  /** Wave height displacement in meters */
+  waveHeightM: number;
+}
+
+export interface WaveBuoyancySample {
+  waveHeightM: number;
+  slopePitchDeg: number;
+  slopeRollDeg: number;
+  buoyancyAccelMps2: number;
+  waterDragMultiplier: number;
+}
+
+/**
+ * Pure multi-octave Gerstner-style wave surface height and hydrostatic buoyancy
+ * sample powering Rapier boats and aircraft water ditching.
+ */
+export function computeWaveBuoyancySample(params: {
+  lat: number;
+  lng: number;
+  simTimeSec: number;
+  weather?: WeatherMode;
+  submersionM: number;
+}): WaveBuoyancySample {
+  const { lat, lng, simTimeSec, weather = 'clear', submersionM } = params;
+  const seaState =
+    weather === 'storm' ? 2.4 : weather === 'rain' ? 1.25 : weather === 'clouds' ? 0.72 : 0.42;
+  const x = lng * 111_320 * 0.04;
+  const y = lat * 111_320 * 0.04;
+
+  const w1 = Math.sin(x * 0.65 + simTimeSec * 1.45) * 0.55;
+  const w2 = Math.cos(y * 0.85 - simTimeSec * 1.15) * 0.35;
+  const w3 = Math.sin((x + y) * 1.2 + simTimeSec * 2.1) * 0.18;
+  const waveHeightM = Number(((w1 + w2 + w3) * seaState).toFixed(3));
+
+  const slopePitchDeg = Number(
+    clamp(Math.cos(y * 0.85 - simTimeSec * 1.15) * seaState * 2.8, -8.5, 8.5).toFixed(2),
+  );
+  const slopeRollDeg = Number(
+    clamp(Math.cos(x * 0.65 + simTimeSec * 1.45) * seaState * 3.4, -10.5, 10.5).toFixed(2),
+  );
+
+  const depth = clamp(submersionM, 0, 2.5);
+  const buoyancyAccelMps2 = Number((depth * 14.5).toFixed(2));
+  const waterDragMultiplier = depth > 0.05 ? Number((1 + depth * 0.55).toFixed(2)) : 1.0;
+
+  return { waveHeightM, slopePitchDeg, slopeRollDeg, buoyancyAccelMps2, waterDragMultiplier };
 }
 
 type RapierModule = typeof RAPIER_NS;
@@ -233,6 +382,9 @@ const EMPTY_OUTPUT: RapierStepOutput = {
   buildingColliderCount: 0,
   collidedObstacle: null,
   surfaceGrip: DEFAULT_GRIP,
+  thermals: DEFAULT_THERMAL_STATE,
+  waterBuoyancyActive: false,
+  waveHeightM: 0,
 };
 
 const HEIGHTFIELD_ROWS = 8; // 8 cells -> 9 vertices per axis
@@ -266,6 +418,8 @@ export class RapierVehiclePhysicsWorld {
   private prevAglM = 100;
   private restHeightM = 0.85;
   private lastGroundElevM = 0;
+  private thermals: TireBrakeThermalState = { ...DEFAULT_THERMAL_STATE };
+  private simTimeAccSec = 0;
 
   private ensureWorld(): RAPIER_NS.World | null {
     if (!rapierMod) return null;
@@ -477,6 +631,7 @@ export class RapierVehiclePhysicsWorld {
 
     this.prevAglM = v.aglM;
     this.lastGroundElevM = v.altitudeM - v.aglM;
+    this.thermals = { ...DEFAULT_THERMAL_STATE };
   }
 
   /**
@@ -563,6 +718,16 @@ export class RapierVehiclePhysicsWorld {
       }
 
       const speedMps = v.speedKmh / 3.6;
+      this.simTimeAccSec += dt;
+      this.thermals = stepTireAndBrakeThermals(this.thermals, {
+        grounded: v.aglM <= 2.4,
+        speedMps,
+        braking: input.brake,
+        surfaceType: surfaceGrip.surfaceType,
+        dtSec: dt,
+        simTimeSec: this.simTimeAccSec,
+      });
+
       const bumpImpulse = clamp(-groundDeltaM * 45, -180, 180);
       if (Math.abs(bumpImpulse) > 4) {
         body.applyImpulse({ x: 0, y: bumpImpulse, z: 0 }, true);
@@ -573,15 +738,19 @@ export class RapierVehiclePhysicsWorld {
           ? clamp(input.analogRoll, -1, 1)
           : (input.turnRight ? 1 : 0) - (input.turnLeft ? 1 : 0);
       const steerRad = -steerDir * 0.42;
+      const effectiveBrakeMult = surfaceGrip.brakingMultiplier * this.thermals.brakeFadeFactor * (this.thermals.aquaplaneActive ? 0.45 : 1.0);
       const engineForce = input.throttleUp
-        ? (v.type === 'bike' ? 2400 : 5200) * surfaceGrip.frictionCoeff
+        ? (v.type === 'bike' ? 2400 : 5200) * surfaceGrip.frictionCoeff * this.thermals.effectiveGripMultiplier
         : input.brake
-          ? -3200 * surfaceGrip.brakingMultiplier
+          ? -3200 * effectiveBrakeMult
           : 0;
-      const brakeForce = input.brake ? 140 * surfaceGrip.brakingMultiplier : 0;
+      const brakeForce = input.brake ? 140 * effectiveBrakeMult : 0;
 
       const wheelCount = controller.numWheels();
-      const targetSlip = (v.type === 'bike' ? 2.4 : 2.1) * surfaceGrip.wheelSlipMultiplier;
+      const targetSlip =
+        (v.type === 'bike' ? 2.4 : 2.1) *
+        surfaceGrip.wheelSlipMultiplier *
+        this.thermals.effectiveGripMultiplier;
       for (let i = 0; i < wheelCount; i++) {
         controller.setWheelFrictionSlip(i, targetSlip);
       }
@@ -643,6 +812,9 @@ export class RapierVehiclePhysicsWorld {
         buildingColliderCount: this.buildingBodies.length,
         collidedObstacle,
         surfaceGrip,
+        thermals: this.thermals,
+        waterBuoyancyActive: false,
+        waveHeightM: 0,
       };
     }
 
@@ -670,26 +842,79 @@ export class RapierVehiclePhysicsWorld {
       body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, false);
     }
 
+    // Aircraft water ditching & boat hydrostatic wave buoyancy inside Rapier
+    const isBoat = v.type === 'boat';
+    const isWaterDitching =
+      !isBoat &&
+      v.type !== 'balloon' &&
+      groundElevationM <= 1.2 &&
+      v.aglM <= 2.4 &&
+      !options?.onRunway;
+    const waterBuoyancyActive = isBoat || isWaterDitching;
+    const waveSample = waterBuoyancyActive
+      ? computeWaveBuoyancySample({
+          lat: v.lat,
+          lng: v.lng,
+          simTimeSec: this.simTimeAccSec,
+          weather: options?.weather,
+          submersionM: isBoat ? 0.65 : Math.max(0.1, 1.4 - v.aglM * 0.5),
+        })
+      : null;
+
+    if (waterBuoyancyActive && waveSample) {
+      const mass = body.mass();
+      const targetY = this.restHeightM + waveSample.waveHeightM * 0.45;
+      const errY = targetY - body.translation().y;
+      body.applyImpulse({ x: 0, y: clamp(errY * mass * 2.4 * dt, -mass * 4, mass * 4), z: 0 }, true);
+      body.applyTorqueImpulse(
+        {
+          x: (waveSample.slopePitchDeg * 0.015) * mass * dt,
+          y: 0,
+          z: (waveSample.slopeRollDeg * 0.015) * mass * dt,
+        },
+        true,
+      );
+    }
+
     world.step();
     const afterPos = body.translation();
     const rot = getEulerFromQuat(body.rotation());
-    const grounded = v.aglM <= 2.8;
-    const heaveOffsetM = grounded ? clamp(afterPos.y - this.restHeightM, -0.25, 0.55) : 0;
+    const grounded = isBoat || v.aglM <= 2.8;
+    const speedMps = v.speedKnots * 0.514444;
+    this.simTimeAccSec += dt;
+    this.thermals = stepTireAndBrakeThermals(this.thermals, {
+      grounded: !waterBuoyancyActive && grounded,
+      speedMps,
+      braking: !waterBuoyancyActive && (input.brake || Boolean(v.reverserActive)),
+      surfaceType: surfaceGrip.surfaceType,
+      dtSec: dt,
+      simTimeSec: this.simTimeAccSec,
+    });
+    const heaveOffsetM = grounded
+      ? clamp(afterPos.y - this.restHeightM + (waveSample?.waveHeightM ?? 0) * 0.5, -0.5, 1.2)
+      : 0;
     this.prevAglM = v.aglM;
 
     return {
       active: true,
       grounded,
       heaveOffsetM,
-      suspPitchDeg: grounded ? clamp(rot.pitchDeg, -3.5, 3.5) : 0,
-      suspRollDeg: grounded ? clamp(rot.rollDeg, -3.5, 3.5) : 0,
-      wheelCompressions: grounded ? [clamp(0.5 - heaveOffsetM, 0, 1)] : [],
+      suspPitchDeg: grounded
+        ? clamp(rot.pitchDeg + (waveSample?.slopePitchDeg ?? 0) * 0.55, -8, 8)
+        : 0,
+      suspRollDeg: grounded
+        ? clamp(rot.rollDeg + (waveSample?.slopeRollDeg ?? 0) * 0.55, -10, 10)
+        : 0,
+      wheelCompressions: grounded && !isBoat ? [clamp(0.5 - heaveOffsetM, 0, 1)] : [],
       impactImpulseNs,
-      chassisSpeedMps: v.speedKnots * 0.514444,
+      chassisSpeedMps: speedMps,
       heightfieldActive: this.heightfieldActive,
       buildingColliderCount: this.buildingBodies.length,
       collidedObstacle,
       surfaceGrip,
+      thermals: this.thermals,
+      waterBuoyancyActive,
+      waveHeightM: waveSample?.waveHeightM ?? 0,
     };
   }
 

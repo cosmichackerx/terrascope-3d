@@ -36,7 +36,35 @@ import {
   getDailyApproachChallenge,
 } from './dailyChallenge';
 import { computeEgpwsProfile } from './egpws';
+import {
+  applyEmergencyToVehicle,
+  createEmergencyState,
+  filterInputForEmergency,
+} from './emergencies';
 import { computeTouchdownChirpParams } from './pilotAudioMath';
+import {
+  computeCockpitHeadMotion,
+  INITIAL_LIGHTNING_STATE,
+  stepStormLightningState,
+} from './stormLightning';
+import {
+  CARRIER_CVN_78,
+  computeCarrierApproachSpawn,
+  computeMeatballGlideSlope,
+  computeMovingCarrierDeckPose,
+  deckLocalToWorld,
+  evaluateCarrierDeckTouchdown,
+  stepCatapultLaunch,
+  worldOffsetToDeckLocal,
+} from './carrierOps';
+import { computeRadarSweepAngleDeg, sampleWeatherRadarCells } from './weatherRadar';
+import { createWingmanState, stepWingmanState } from './wingman';
+import { computeDopplerShift, detectSonicBoomCrossing } from './dopplerAudio';
+import {
+  DEFAULT_INPUT_BINDINGS,
+  findActionForKey,
+  formatKeyCodeLabel,
+} from './inputBindings';
 import { wasmEvaluateEgpwsSlice } from './wasmKernels';
 import { DEFAULT_PILOT_INPUT, createInitialFleet, stepPilotedVehicle } from './fleet';
 import type { TrackedVehicle } from './types';
@@ -583,6 +611,191 @@ test('computeGhostApproachDelta measures live ahead/behind time, altitude, and s
     12,
   );
   assert.equal(farAway, null);
+});
+
+test('emergencies filter inputs and enforce engine-out, hydraulic lag, gear jam, and bird-strike constraints', () => {
+  const fleet = createInitialFleet();
+  const basePlane = fleet.find((v) => v.type === 'aeroplane') ?? fleet[0];
+
+  const engOut = createEmergencyState('engine-out', 12);
+  assert.equal(engOut.shortCode, 'ENG OUT');
+  const outPlane = applyEmergencyToVehicle({ ...basePlane, throttle: 88 }, engOut, 0.2);
+  assert.equal(outPlane.throttle, 0);
+  assert.equal(outPlane.engineFailed, true);
+  assert.equal(outPlane.engineFlameout, true);
+
+  const hydLoss = createEmergencyState('hydraulic-loss', 20);
+  const damped = filterInputForEmergency(
+    { ...DEFAULT_PILOT_INPUT, analogRoll: 1.0, analogPitch: -1.0 },
+    hydLoss,
+    20,
+  );
+  assert.ok(Math.abs(damped.analogRoll ?? 1) < 0.55);
+  assert.ok(Math.abs(damped.analogPitch ?? -1) < 0.5);
+
+  const gearJam = createEmergencyState('gear-jam', 22);
+  const jamInput = filterInputForEmergency({ ...DEFAULT_PILOT_INPUT, gearToggle: true }, gearJam, 22);
+  assert.equal(jamInput.gearToggle, false);
+
+  const bird = createEmergencyState('bird-strike', 24);
+  const derated = applyEmergencyToVehicle({ ...basePlane, throttle: 95 }, bird, 0.1);
+  assert.equal(derated.throttle, 42);
+  assert.ok((derated.airframeDamagePct ?? 0) > 0);
+});
+
+test('storm lightning triggers flashes + delayed thunder cues and cockpit head motion computes G-sag/blackout/redout', () => {
+  const calm = stepStormLightningState(
+    { ...INITIAL_LIGHTNING_STATE, cooldownSec: 0 },
+    'clear',
+    0.1,
+    10,
+    0.001,
+  );
+  assert.equal(calm.flashIntensity, 0);
+  assert.equal(calm.thunderDelaySec, null);
+
+  const strike = stepStormLightningState(
+    { ...INITIAL_LIGHTNING_STATE, cooldownSec: 0 },
+    'storm',
+    0.1,
+    10,
+    0.001,
+  );
+  assert.ok(strike.flashIntensity >= 0.85);
+  assert.ok(strike.boltPath.length > 0);
+  assert.ok(strike.thunderDelaySec !== null && strike.thunderDelaySec >= 0.25);
+
+  // Advance until thunder cue fires
+  let cur = strike;
+  let fired = false;
+  for (let i = 0; i < 40; i++) {
+    cur = stepStormLightningState(cur, 'storm', 0.1, 10 + i * 0.1, 0.99);
+    if (cur.shouldPlayThunder) fired = true;
+  }
+  assert.equal(fired, true);
+
+  const hiG = computeCockpitHeadMotion({
+    gForce: 6.2,
+    verticalG: 6.2,
+    rollDeg: 45,
+    speedKnots: 310,
+    isStalling: true,
+    turbulence: 0.7,
+    grounded: false,
+    emergencyActive: true,
+    simTimeSec: 1.5,
+  });
+  assert.ok(hiG.offsetY > 10);
+  assert.ok(hiG.offsetX < 0);
+  assert.ok(hiG.blackoutOpacity > 0.4);
+  assert.equal(hiG.redoutOpacity, 0);
+
+  const negG = computeCockpitHeadMotion({
+    gForce: -1.2,
+    verticalG: -1.2,
+    rollDeg: 0,
+    speedKnots: 220,
+    isStalling: false,
+    turbulence: 0,
+    grounded: false,
+    simTimeSec: 1.5,
+  });
+  assert.ok(negG.redoutOpacity > 0.2);
+  assert.equal(negG.blackoutOpacity, 0);
+});
+
+test('carrierOps transforms deck coords, grades wires 1-4 and bolters, and runs catapult launch stroke', () => {
+  const wire3World = deckLocalToWorld(CARRIER_CVN_78.arrestingWireOffsetsM[2], 0, CARRIER_CVN_78);
+  const local = worldOffsetToDeckLocal(wire3World.lat, wire3World.lng, CARRIER_CVN_78);
+  assert.ok(Math.abs(local.alongM - CARRIER_CVN_78.arrestingWireOffsetsM[2]) < 0.5);
+  assert.ok(Math.abs(local.acrossM) < 0.5);
+
+  const wire3Eval = evaluateCarrierDeckTouchdown(
+    wire3World.lat,
+    wire3World.lng,
+    CARRIER_CVN_78.deckElevationM + 1.0,
+    CARRIER_CVN_78,
+  );
+  assert.equal(wire3Eval.onDeck, true);
+  assert.equal(wire3Eval.wireNumber, 3);
+  assert.equal(wire3Eval.grade, 'OK');
+
+  const bolterWorld = deckLocalToWorld(25, 0, CARRIER_CVN_78);
+  const bolterEval = evaluateCarrierDeckTouchdown(
+    bolterWorld.lat,
+    bolterWorld.lng,
+    CARRIER_CVN_78.deckElevationM + 1.0,
+    CARRIER_CVN_78,
+  );
+  assert.equal(bolterEval.result, 'bolter');
+  assert.equal(bolterEval.grade, 'BOLTER');
+
+  const approach = computeCarrierApproachSpawn(CARRIER_CVN_78, 2900);
+  assert.ok(approach.altitudeM > CARRIER_CVN_78.deckElevationM + 150);
+
+  const fleet = createInitialFleet();
+  const jet = fleet.find((v) => v.type === 'fighter') ?? fleet[0];
+  const launchDone = stepCatapultLaunch(jet, 2.4, 0.05, CARRIER_CVN_78);
+  assert.equal(launchDone.complete, true);
+  assert.ok(launchDone.vehicle.speedKnots >= 155);
+});
+
+test('wingman holds formation smoothly, Doppler shifts pitch correctly, and input bindings map keys', () => {
+  const fleet = createInitialFleet();
+  const leader = {
+    ...(fleet.find((v) => v.type === 'fighter') ?? fleet[0]),
+    headingDeg: 90,
+    altitudeM: 1800,
+    speedKnots: 380,
+    rollDeg: 18,
+  };
+  const wm = createWingmanState(leader, 'echelon-right', true);
+  assert.equal(wm.enabled, true);
+  assert.ok(wm.distFromLeaderM >= 45 && wm.distFromLeaderM <= 70);
+  const nextWm = stepWingmanState(wm, { ...leader, headingDeg: 110 }, 0.1, 2.0);
+  assert.ok(nextWm !== null && nextWm.headingDeg > 90 && nextWm.headingDeg <= 110);
+
+  const approaching = computeDopplerShift({ speedMps: 240, approachSpeedMps: 180, distanceM: 60 });
+  const receding = computeDopplerShift({ speedMps: 240, approachSpeedMps: -180, distanceM: 60 });
+  assert.ok(approaching.pitchRatio > 1.3);
+  assert.ok(receding.pitchRatio < 0.8);
+  assert.equal(detectSonicBoomCrossing(0.96, 1.02), true);
+  assert.equal(detectSonicBoomCrossing(1.05, 1.12), false);
+
+  assert.equal(findActionForKey('KeyW', DEFAULT_INPUT_BINDINGS), 'pitchUp');
+  assert.equal(findActionForKey('Space', DEFAULT_INPUT_BINDINGS), 'brake');
+  assert.equal(formatKeyCodeLabel('BracketRight'), ']');
+});
+
+test('moving carrier deck scales with weather, meatball grades glide slope, and weather radar generates storm cells', () => {
+  const calm = computeMovingCarrierDeckPose(1.8, 'clear', CARRIER_CVN_78);
+  const storm = computeMovingCarrierDeckPose(1.8, 'storm', CARRIER_CVN_78);
+  assert.ok(Math.abs(storm.deckHeaveM) > Math.abs(calm.deckHeaveM));
+  assert.ok(Math.abs(storm.deckPitchDeg) > Math.abs(calm.deckPitchDeg));
+
+  const onSlope = computeCarrierApproachSpawn(CARRIER_CVN_78, 2200);
+  const mbOk = computeMeatballGlideSlope(
+    onSlope.lat,
+    onSlope.lng,
+    onSlope.altitudeM,
+    CARRIER_CVN_78,
+  );
+  assert.equal(mbOk.active, true);
+  assert.equal(mbOk.status, 'ON GLIDE');
+
+  const mbLow = computeMeatballGlideSlope(
+    onSlope.lat,
+    onSlope.lng,
+    CARRIER_CVN_78.deckElevationM + 20,
+    CARRIER_CVN_78,
+  );
+  assert.equal(mbLow.status, 'DANGER LOW');
+
+  assert.equal(sampleWeatherRadarCells(37.6, -122.4, 'clear', 12).length, 0);
+  const stormCells = sampleWeatherRadarCells(37.6, -122.4, 'storm', 12);
+  assert.ok(stormCells.length >= 5);
+  assert.ok(stormCells.some((c) => c.severity === 'heavy' || c.severity === 'severe'));
+  assert.equal(computeRadarSweepAngleDeg(4.0, 90), 0);
 });
 
 

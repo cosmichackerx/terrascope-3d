@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Award,
   Bookmark,
   BookOpen,
@@ -54,6 +55,14 @@ import {
 } from '../geo/challengeShare';
 import { Calendar, Link2, Video } from 'lucide-react';
 import { TouchdownAnalyticsPanel } from './TouchdownAnalyticsPanel';
+import {
+  EMERGENCY_SCENARIOS,
+  type ActiveEmergencyState,
+  type EmergencyFailureType,
+} from '../geo/emergencies';
+import { InputBindingsPanel } from './InputBindingsPanel';
+import type { InputBindingConfig } from '../geo/inputBindings';
+import type { WingmanFormation, WingmanState } from '../geo/wingman';
 import type {
   ActiveMissionState,
   BlackboxEvent,
@@ -141,6 +150,17 @@ interface PilotToolsDrawerProps {
   onStartDailyChallenge?: (challenge: DailyApproachChallenge) => void;
   onImportChallenge?: (challenge: SharedApproachChallenge) => void;
   onWatchReplay?: (landingId: string) => void;
+  activeEmergency?: ActiveEmergencyState | null;
+  onTriggerEmergency?: (type: EmergencyFailureType) => void;
+  onClearEmergency?: () => void;
+  onCarrierApproach?: () => void;
+  onCatapultLaunch?: () => void;
+  wingman?: WingmanState | null;
+  onToggleWingman?: () => void;
+  onSetWingmanFormation?: (formation: WingmanFormation) => void;
+  inputBindings?: InputBindingConfig;
+  onChangeInputBindings?: (next: InputBindingConfig) => void;
+  onResetInputBindings?: () => void;
 }
 
 export function PilotToolsDrawer({
@@ -187,8 +207,20 @@ export function PilotToolsDrawer({
   onStartDailyChallenge,
   onImportChallenge,
   onWatchReplay,
+  activeEmergency = null,
+  onTriggerEmergency,
+  onClearEmergency,
+  onCarrierApproach,
+  onCatapultLaunch,
+  wingman = null,
+  onToggleWingman,
+  onSetWingmanFormation,
+  inputBindings,
+  onChangeInputBindings,
+  onResetInputBindings,
 }: PilotToolsDrawerProps) {
   const [activeTab, setActiveTab] = useState<'controls' | 'runways'>('controls');
+  const [bindingsOpen, setBindingsOpen] = useState(false);
   const [sortMode, setSortMode] = useState<RunwayPickerSortMode>('default');
   const [weatherPresetId, setWeatherPresetId] = useState<ApproachWeatherPresetId>('calm-vfr');
   const [importText, setImportText] = useState('');
@@ -1320,6 +1352,160 @@ export function PilotToolsDrawer({
             <span className="truncate">Flight Manual</span>
           </button>
         </div>
+
+        {onTriggerEmergency && (
+          <div className="mt-2.5 pt-2.5 border-t border-white/10">
+            <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-amber-300/90">
+                <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Emergency Scenarios</span>
+              </div>
+              {activeEmergency && onClearEmergency && (
+                <button
+                  type="button"
+                  onClick={onClearEmergency}
+                  data-testid="drawer-emergency-clear-btn"
+                  className="text-[10px] font-semibold text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {EMERGENCY_SCENARIOS.map((sc) => {
+                const isActive = activeEmergency?.type === sc.type;
+                return (
+                  <button
+                    key={sc.type}
+                    type="button"
+                    onClick={() => onTriggerEmergency(sc.type)}
+                    data-testid={`emergency-btn-${sc.type}`}
+                    title={sc.checklistHint}
+                    className={`hud-btn flex flex-col items-start px-2.5 py-1.5 rounded-xl border text-left cursor-pointer ${
+                      isActive
+                        ? sc.severity === 'warning'
+                          ? 'bg-rose-500/28 border-rose-400/70 text-rose-100'
+                          : 'bg-amber-500/26 border-amber-400/70 text-amber-100'
+                        : 'bg-white/[0.04] hover:bg-rose-500/14 border-white/10 hover:border-rose-400/40 text-slate-200'
+                    }`}
+                  >
+                    <span className="font-mono-tabular text-[10px] font-bold tracking-wider">
+                      {sc.shortCode}
+                    </span>
+                    <span className="text-[10px] text-slate-400 truncate w-full">{sc.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {(onCarrierApproach || onCatapultLaunch) && (
+          <div className="mt-2.5 pt-2.5 border-t border-white/10">
+            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-sky-300/90 mb-1.5">
+              <PlaneLanding className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Carrier Ops · CVN-78</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {onCarrierApproach && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onCarrierApproach();
+                  }}
+                  data-testid="carrier-approach-btn"
+                  className="hud-btn px-2.5 py-1.5 rounded-xl bg-sky-500/18 hover:bg-sky-500/28 border border-sky-400/40 text-sky-100 text-[11px] font-semibold cursor-pointer text-left"
+                >
+                  Final Approach
+                </button>
+              )}
+              {onCatapultLaunch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onCatapultLaunch();
+                  }}
+                  data-testid="carrier-catapult-btn"
+                  className="hud-btn px-2.5 py-1.5 rounded-xl bg-cyan-500/18 hover:bg-cyan-500/28 border border-cyan-400/40 text-cyan-100 text-[11px] font-semibold cursor-pointer text-left"
+                >
+                  Catapult Launch
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {onToggleWingman && (
+          <div className="mt-2.5 pt-2.5 border-t border-white/10">
+            <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-indigo-300/90">
+                <Users className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>AI Wingman · VIPER-2</span>
+              </div>
+              <button
+                type="button"
+                onClick={onToggleWingman}
+                data-testid="wingman-toggle-btn"
+                className={`px-2 py-0.5 rounded-lg border text-[10px] font-semibold cursor-pointer ${
+                  wingman?.enabled
+                    ? 'bg-emerald-500/24 border-emerald-400/55 text-emerald-100'
+                    : 'bg-white/[0.05] border-white/12 text-slate-300'
+                }`}
+              >
+                {wingman?.enabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            {wingman?.enabled && onSetWingmanFormation && (
+              <div className="grid grid-cols-2 gap-1">
+                {(
+                  [
+                    ['echelon-right', 'Echelon R'],
+                    ['echelon-left', 'Echelon L'],
+                    ['trail', 'Trail'],
+                    ['finger-four', 'Finger Four'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => onSetWingmanFormation(id)}
+                    data-testid={`wingman-form-${id}`}
+                    className={`px-2 py-1 rounded-lg border text-[10px] font-medium cursor-pointer ${
+                      wingman.formation === id
+                        ? 'bg-indigo-500/26 border-indigo-400/60 text-indigo-100'
+                        : 'bg-white/[0.04] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {inputBindings && onChangeInputBindings && onResetInputBindings && (
+          <div className="mt-2.5 pt-2.5 border-t border-white/10">
+            <button
+              type="button"
+              onClick={() => setBindingsOpen((v) => !v)}
+              data-testid="toggle-input-bindings-btn"
+              className="w-full hud-btn flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/10 border border-white/10 text-[11px] font-medium text-slate-200 cursor-pointer"
+            >
+              <span>Remap Keys & HOTAS</span>
+              <span className="text-[10px] text-slate-400">{bindingsOpen ? 'Hide' : 'Edit'}</span>
+            </button>
+            {bindingsOpen && (
+              <InputBindingsPanel
+                bindings={inputBindings}
+                onChange={onChangeInputBindings}
+                onReset={onResetInputBindings}
+              />
+            )}
+          </div>
+        )}
       </section>
         </>
       )}

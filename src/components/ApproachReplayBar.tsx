@@ -18,6 +18,8 @@ interface ApproachReplayBarProps {
   ghostLabel?: string;
   onToggleGhostOverlay?: () => void;
   onShareReplay?: () => string | null;
+  isRecordingClip?: boolean;
+  onToggleRecordClip?: () => void;
   onTogglePlay: () => void;
   onScrub: (nextIndex: number) => void;
   onChangeSpeed: (speed: 0.5 | 1 | 2) => void;
@@ -48,6 +50,8 @@ export function ApproachReplayBar({
   ghostLabel = 'Best Ghost',
   onToggleGhostOverlay,
   onShareReplay,
+  isRecordingClip = false,
+  onToggleRecordClip,
   onTogglePlay,
   onScrub,
   onChangeSpeed,
@@ -142,6 +146,23 @@ export function ApproachReplayBar({
                 <Share2 className="w-3 h-3" aria-hidden="true" />
               )}
               <span>{shareCopied ? 'Copied' : 'Share'}</span>
+            </button>
+          )}
+
+          {onToggleRecordClip && (
+            <button
+              type="button"
+              data-testid="replay-export-webm-btn"
+              onClick={onToggleRecordClip}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-medium cursor-pointer transition-colors ${
+                isRecordingClip
+                  ? 'bg-rose-500/35 border-rose-400/70 text-rose-100 animate-pulse'
+                  : 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/45 text-sky-200'
+              }`}
+              title={isRecordingClip ? 'Stop and download WebM replay clip' : 'Record replay to downloadable WebM video'}
+            >
+              <Video className="w-3 h-3" aria-hidden="true" />
+              <span>{isRecordingClip ? 'Stop WebM' : 'Clip WebM'}</span>
             </button>
           )}
 

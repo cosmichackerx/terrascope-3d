@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { BlackboxModal } from './components/BlackboxModal';
 import {
   CesiumGlobeViewer,
@@ -12,7 +13,10 @@ import { MissionDebriefModal } from './components/MissionDebriefModal';
 import { MissionsModal } from './components/MissionsModal';
 import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
 import { OfflineCacheDrawer } from './components/OfflineCacheDrawer';
-import { OrbitalSplash } from './components/OrbitalSplash';
+import { OrbitalSplash, type LaunchScenarioId } from './components/OrbitalSplash';
+import { CarrierMeatballHud } from './components/CarrierMeatballHud';
+import { WeatherRadarWidget } from './components/WeatherRadarWidget';
+import { NightSkyOverlay } from './components/NightSkyOverlay';
 import { PhotoModeBar } from './components/PhotoModeBar';
 import { PilotEffectsOverlay } from './components/PilotEffectsOverlay';
 import { PilotProficiencyModal } from './components/PilotProficiencyModal';
@@ -24,6 +28,50 @@ import {
 } from './geo/adaptiveQuality';
 import { generateAtcMessage, playAtcRadioSquelch } from './geo/atcRadio';
 import { ApproachReplayBar } from './components/ApproachReplayBar';
+import { CockpitWeatherOverlay } from './components/CockpitWeatherOverlay';
+import {
+  applyEmergencyToVehicle,
+  createEmergencyState,
+  filterInputForEmergency,
+  type ActiveEmergencyState,
+  type EmergencyFailureType,
+} from './geo/emergencies';
+import {
+  INITIAL_LIGHTNING_STATE,
+  playThunderAudio,
+  stepStormLightningState,
+  type StormLightningState,
+} from './geo/stormLightning';
+import {
+  CARRIER_CVN_78,
+  computeCarrierApproachSpawn,
+  computeCatapultSpawn,
+  computeMeatballGlideSlope,
+  computeMovingCarrierDeckPose,
+  evaluateCarrierDeckTouchdown,
+  stepCatapultLaunch,
+  type CarrierTouchdownEvaluation,
+  type MeatballGlideInfo,
+  type MovingCarrierDeckPose,
+} from './geo/carrierOps';
+import {
+  createWingmanState,
+  stepWingmanState,
+  type WingmanFormation,
+  type WingmanState,
+} from './geo/wingman';
+import {
+  detectSonicBoomCrossing,
+  playDopplerFlyby,
+  playSonicBoomCrack,
+} from './geo/dopplerAudio';
+import {
+  findActionForKey,
+  loadInputBindings,
+  resetInputBindings,
+  saveInputBindings,
+  type InputBindingConfig,
+} from './geo/inputBindings';
 import {
   computeGhostApproachDelta,
   getBestApproachGhost,
@@ -83,6 +131,7 @@ import {
   initRapierPhysics,
   RapierVehiclePhysicsWorld,
   type SurfaceGripInfo,
+  type TireBrakeThermalState,
 } from './geo/rapierPhysics';
 import {
   computeBearingDeg,
@@ -538,8 +587,36 @@ export default function App() {
 
   const rapierWorldRef = useRef<RapierVehiclePhysicsWorld | null>(null);
   const [liveSurfaceGrip, setLiveSurfaceGrip] = useState<SurfaceGripInfo | null>(null);
+  const [liveThermals, setLiveThermals] = useState<TireBrakeThermalState | null>(null);
   const lastSurfaceTypeRef = useRef<string>('');
+  const lastThermalUiRef = useRef<{ brake: number; aqua: boolean; fade: boolean }>({
+    brake: 0,
+    aqua: false,
+    fade: false,
+  });
   const approachTimerStartSecRef = useRef<number | null>(null);
+  const [activeEmergency, setActiveEmergency] = useState<ActiveEmergencyState | null>(null);
+  const activeEmergencyRef = useRef<ActiveEmergencyState | null>(null);
+  activeEmergencyRef.current = activeEmergency;
+  const [lightningState, setLightningState] = useState<StormLightningState>(INITIAL_LIGHTNING_STATE);
+  const lightningRef = useRef<StormLightningState>(INITIAL_LIGHTNING_STATE);
+  const lastLightningUiFlashRef = useRef(0);
+  const [inputBindings, setInputBindings] = useState<InputBindingConfig>(() => loadInputBindings());
+  const inputBindingsRef = useRef<InputBindingConfig>(inputBindings);
+  inputBindingsRef.current = inputBindings;
+  const [wingman, setWingman] = useState<WingmanState | null>(null);
+  const wingmanRef = useRef<WingmanState | null>(null);
+  wingmanRef.current = wingman;
+  const lastWingmanUiMsRef = useRef(0);
+  const catapultStartSecRef = useRef<number | null>(null);
+  const [carrierNotice, setCarrierNotice] = useState<CarrierTouchdownEvaluation | null>(null);
+  const carrierNoticeTimerRef = useRef<number | null>(null);
+  const prevMachRef = useRef<number>(0);
+  const [liveDeckPose, setLiveDeckPose] = useState<MovingCarrierDeckPose>(() =>
+    computeMovingCarrierDeckPose(0, 'clear', CARRIER_CVN_78),
+  );
+  const [liveMeatball, setLiveMeatball] = useState<MeatballGlideInfo | null>(null);
+  const lastMeatballUiMsRef = useRef(0);
 
   useEffect(() => {
     document.body.dataset.wasm = isWasmActive() ? 'active' : 'fallback';
@@ -722,10 +799,33 @@ export default function App() {
       const env = environmentRef.current;
       let activeAfterTick: TrackedVehicle | null = null;
 
+      if (appModeRef.current === 'pilot') {
+        const nextLightning = stepStormLightningState(
+          lightningRef.current,
+          env.weather,
+          dtSec,
+          simTimeRef.current,
+        );
+        lightningRef.current = nextLightning;
+        if (nextLightning.shouldPlayThunder) {
+          playThunderAudio(nextLightning.strikeDistKm, audioMutedRef.current);
+        }
+        const visFlash = nextLightning.flashIntensity > 0.04 ? nextLightning.flashIntensity : 0;
+        if (visFlash > 0 || lastLightningUiFlashRef.current > 0) {
+          lastLightningUiFlashRef.current = visFlash;
+          setLightningState(nextLightning);
+        }
+      }
+
       // Poll USB / Bluetooth Flight Stick / Gamepad when in Pilot Mode
       const gpSnap =
         appModeRef.current === 'pilot'
-          ? gamepadControllerRef.current.poll()
+          ? gamepadControllerRef.current.poll({
+              deadzone: inputBindingsRef.current.hotasDeadzone,
+              sensitivity: inputBindingsRef.current.hotasSensitivity,
+              invertPitch: inputBindingsRef.current.hotasInvertPitch,
+              invertRoll: inputBindingsRef.current.hotasInvertRoll,
+            })
           : {
               connected: false,
               id: null,
@@ -807,7 +907,12 @@ export default function App() {
               };
             }
 
-            const rawUpdated = stepPilotedVehicle(working, combinedPilotInput, dtSec, groundElev, {
+            const emergencyFilteredInput = filterInputForEmergency(
+              combinedPilotInput,
+              activeEmergencyRef.current,
+              simTimeRef.current,
+            );
+            const rawUpdated = stepPilotedVehicle(working, emergencyFilteredInput, dtSec, groundElev, {
               weather: env.weather,
               onRoadMode: env.onRoadMode,
               simTimeSec: simTimeRef.current,
@@ -852,6 +957,16 @@ export default function App() {
                 lastSurfaceTypeRef.current = rapierOut.surfaceGrip.surfaceType;
                 setLiveSurfaceGrip(rapierOut.surfaceGrip);
               }
+              const th = rapierOut.thermals;
+              const isFaded = th.brakeFadeFactor < 0.94;
+              if (
+                Math.abs(th.brakeTempC - lastThermalUiRef.current.brake) >= 15 ||
+                th.aquaplaneActive !== lastThermalUiRef.current.aqua ||
+                isFaded !== lastThermalUiRef.current.fade
+              ) {
+                lastThermalUiRef.current = { brake: th.brakeTempC, aqua: th.aquaplaneActive, fade: isFaded };
+                setLiveThermals(th);
+              }
               if (rapierOut.collidedObstacle && !rawUpdated.crashed) {
                 updated = {
                   ...rawUpdated,
@@ -863,16 +978,37 @@ export default function App() {
                   engineFailed: true,
                   status: `CRASHED · ${rapierOut.collidedObstacle}`,
                 };
+              } else if (rapierOut.waterBuoyancyActive && !rawUpdated.crashed) {
+                const waterDrag = 1 - Math.min(0.45, 0.35 * dtSec);
+                if (rawUpdated.type === 'boat') {
+                  updated = {
+                    ...rawUpdated,
+                    altitudeM: Math.max(groundElev, groundElev + rapierOut.waveHeightM * 0.45),
+                    pitchDeg: rawUpdated.pitchDeg + rapierOut.suspPitchDeg * 0.55,
+                    rollDeg: rawUpdated.rollDeg + rapierOut.suspRollDeg * 0.55,
+                  };
+                } else {
+                  updated = {
+                    ...rawUpdated,
+                    speedKnots: Math.max(0, rawUpdated.speedKnots * waterDrag),
+                    altitudeM: Math.max(groundElev, rawUpdated.altitudeM + rapierOut.waveHeightM * 0.35),
+                    pitchDeg: rawUpdated.pitchDeg + rapierOut.suspPitchDeg * 0.45,
+                    rollDeg: rawUpdated.rollDeg + rapierOut.suspRollDeg * 0.4,
+                    status: 'WATER DITCHING · BUOYANCY ACTIVE',
+                  };
+                }
               } else if (rapierOut.grounded && !rawUpdated.crashed) {
                 const grip = rapierOut.surfaceGrip;
-                // Modulate braking effectiveness by surface grip (wet, gravel, snow/ice)
+                const combinedBrakeMult = grip.brakingMultiplier * th.brakeFadeFactor * (th.aquaplaneActive ? 0.5 : 1);
+                // Modulate braking effectiveness by surface grip, brake fade, and wet aquaplaning
                 const brakeReduction =
-                  combinedPilotInput.brake && grip.brakingMultiplier < 1
-                    ? 1 + (1 - grip.brakingMultiplier) * 0.12 * dtSec
+                  combinedPilotInput.brake && combinedBrakeMult < 1
+                    ? 1 + (1 - combinedBrakeMult) * 0.14 * dtSec
                     : 1;
                 if (rawUpdated.type === 'car' || rawUpdated.type === 'bike') {
                   updated = {
                     ...rawUpdated,
+                    headingDeg: (rawUpdated.headingDeg + th.aquaplaneYawJitterDeg * dtSec * 2 + 360) % 360,
                     speedKmh: Math.max(0, rawUpdated.speedKmh * Math.min(1.04, brakeReduction)),
                     altitudeM: Math.max(groundElev, rawUpdated.altitudeM + rapierOut.heaveOffsetM * 0.45),
                     pitchDeg: rawUpdated.pitchDeg + rapierOut.suspPitchDeg * 0.45,
@@ -881,6 +1017,7 @@ export default function App() {
                 } else if (rawUpdated.type !== 'balloon' && rawUpdated.aglM <= 2.8) {
                   updated = {
                     ...rawUpdated,
+                    headingDeg: (rawUpdated.headingDeg + th.aquaplaneYawJitterDeg * dtSec * 1.4 + 360) % 360,
                     speedKnots: Math.max(0, rawUpdated.speedKnots * Math.min(1.03, brakeReduction)),
                     altitudeM: Math.max(groundElev, rawUpdated.altitudeM + Math.max(0, rapierOut.heaveOffsetM * 0.3)),
                     pitchDeg: rawUpdated.pitchDeg + rapierOut.suspPitchDeg * 0.3,
@@ -889,6 +1026,98 @@ export default function App() {
                 }
               }
             }
+            updated = applyEmergencyToVehicle(updated, activeEmergencyRef.current, dtSec);
+
+            // Moving CVN-78 carrier deck + IFLOLS meatball + arresting wires
+            const movingDeck = computeMovingCarrierDeckPose(
+              simTimeRef.current,
+              env.weather,
+              CARRIER_CVN_78,
+            );
+            const mb = computeMeatballGlideSlope(
+              updated.lat,
+              updated.lng,
+              updated.altitudeM,
+              movingDeck,
+            );
+            if (now - lastMeatballUiMsRef.current >= 90) {
+              lastMeatballUiMsRef.current = now;
+              if (mb.active) {
+                setLiveDeckPose(movingDeck);
+                setLiveMeatball(mb);
+              } else {
+                setLiveMeatball((prev) => (prev ? null : prev));
+              }
+            }
+
+            // Steam catapult launch stroke on USS Horizon (CVN-78)
+            if (catapultStartSecRef.current !== null) {
+              const catElapsed = simTimeRef.current - catapultStartSecRef.current;
+              const catOut = stepCatapultLaunch(updated, catElapsed, dtSec, movingDeck);
+              updated = catOut.vehicle;
+              if (catOut.complete) {
+                catapultStartSecRef.current = null;
+                playDopplerFlyby({ speedMps: 81, closestDistM: 45, muted: audioMutedRef.current });
+                setCopilotCaption('Catapult launch complete — positive rate, gear up');
+              }
+            } else if (
+              (updated.type === 'aeroplane' || updated.type === 'fighter') &&
+              updated.speedKnots > 35 &&
+              updated.altitudeM <= movingDeck.deckElevationM + 7.5 &&
+              updated.altitudeM >= movingDeck.deckElevationM - 4.5
+            ) {
+              const trap = evaluateCarrierDeckTouchdown(
+                updated.lat,
+                updated.lng,
+                updated.altitudeM,
+                movingDeck,
+              );
+              if (trap.onDeck) {
+                if (trap.wireNumber !== null) {
+                  updated = {
+                    ...updated,
+                    altitudeM: movingDeck.deckElevationM + 2.2,
+                    aglM: 2.2,
+                    speedKnots: Math.max(0, updated.speedKnots * Math.max(0, 1 - 2.6 * dtSec)),
+                    speedKmh: Math.max(0, updated.speedKmh * Math.max(0, 1 - 2.6 * dtSec)),
+                    verticalSpeedFpm: 0,
+                    pitchDeg: movingDeck.deckPitchDeg,
+                    rollDeg: movingDeck.deckRollDeg,
+                    status: `ARRESTED · ${trap.label}`,
+                  };
+                }
+                setCarrierNotice(trap);
+                if (carrierNoticeTimerRef.current) window.clearTimeout(carrierNoticeTimerRef.current);
+                carrierNoticeTimerRef.current = window.setTimeout(() => setCarrierNotice(null), 5000);
+              }
+            }
+
+            // Sonic boom crack on Mach 1.0 upward crossing
+            const curMach = (updated.speedKnots * 0.514444) / 340.3;
+            if (
+              (updated.type === 'fighter' || updated.type === 'aeroplane') &&
+              detectSonicBoomCrossing(prevMachRef.current, curMach)
+            ) {
+              playSonicBoomCrack(audioMutedRef.current);
+              setCopilotCaption('MACH 1.0 — SONIC BOOM');
+            }
+            prevMachRef.current = curMach;
+
+            // AI Formation Wingman update
+            if (wingmanRef.current?.enabled) {
+              const steppedWm = stepWingmanState(
+                wingmanRef.current,
+                updated,
+                dtSec,
+                simTimeRef.current,
+              );
+              wingmanRef.current = steppedWm;
+              if (now - lastWingmanUiMsRef.current >= 55) {
+                lastWingmanUiMsRef.current = now;
+                setWingman(steppedWm);
+              }
+            }
+
             activeAfterTick = updated;
             return updated;
           }
@@ -1706,57 +1935,112 @@ export default function App() {
           setVehicles((prev) =>
             prev.map((v) => (v.id === cur.id ? recoverCrashedVehicle(v, gElev) : v)),
           );
+          activeEmergencyRef.current = null;
+          setActiveEmergency(null);
           setPilotInput(DEFAULT_PILOT_INPUT);
         }
         return;
       }
 
       const isHeli = selectedVehicleTypeRef.current === 'helicopter';
-      const next: Partial<PilotInput> = {};
-      switch (code) {
-        case 'ArrowUp':
-        case 'KeyW':
-          if (isHeli) {
-            next.ascend = pressed;
-          } else {
-            next.pitchUp = pressed;
+      const customAction = findActionForKey(code, inputBindingsRef.current);
+
+      if (pressed && !e.repeat && customAction) {
+        if (customAction === 'flapsUp' || customAction === 'flapsDown') {
+          if (
+            selectedVehicleTypeRef.current === 'aeroplane' ||
+            selectedVehicleTypeRef.current === 'fighter'
+          ) {
+            e.preventDefault();
+            const dir: 1 | -1 = customAction === 'flapsUp' ? 1 : -1;
+            setVehicles((prev) =>
+              prev.map((v) =>
+                v.id === selectedVehicleIdRef.current
+                  ? { ...v, flapsDeg: cycleFlapSetting(v.flapsDeg, dir) }
+                  : v,
+              ),
+            );
+            return;
           }
-          break;
-        case 'ArrowDown':
-        case 'KeyS':
-          if (isHeli) {
-            next.descend = pressed;
-          } else {
-            next.pitchDown = pressed;
+        }
+        if (customAction === 'gearToggle') {
+          if (
+            selectedVehicleTypeRef.current === 'aeroplane' ||
+            selectedVehicleTypeRef.current === 'helicopter' ||
+            selectedVehicleTypeRef.current === 'fighter'
+          ) {
+            e.preventDefault();
+            setVehicles((prev) =>
+              prev.map((v) => {
+                if (v.id !== selectedVehicleIdRef.current) return v;
+                const toggled = toggleLandingGear(v);
+                triggerLandingGearTone(toggled.landingGearTarget, audioMutedRef.current);
+                return toggled;
+              }),
+            );
+            return;
           }
-          break;
-        case 'KeyA':
-        case 'ArrowLeft':
-          next.turnLeft = pressed;
-          break;
-        case 'KeyD':
-        case 'ArrowRight':
-          next.turnRight = pressed;
-          break;
-        case 'PageUp':
-        case 'Equal':
-          next.throttleUp = pressed;
-          break;
-        case 'PageDown':
-        case 'Minus':
-          next.throttleDown = pressed;
-          break;
-        case 'KeyQ':
-          next.ascend = pressed;
-          break;
-        case 'KeyE':
-          next.descend = pressed;
-          break;
-        case 'Space':
-          next.brake = pressed;
-          break;
-        default:
+        }
+        if (customAction === 'searchlight') {
+          e.preventDefault();
+          setEnvironment((prev) => ({ ...prev, searchlightEnabled: !prev.searchlightEnabled }));
           return;
+        }
+        if (customAction === 'nvg') {
+          e.preventDefault();
+          setEnvironment((prev) => ({ ...prev, nvgMode: !prev.nvgMode }));
+          return;
+        }
+      }
+
+      const next: Partial<PilotInput> = {};
+      if (customAction === 'pitchUp') {
+        if (isHeli) next.ascend = pressed;
+        else next.pitchUp = pressed;
+      } else if (customAction === 'pitchDown') {
+        if (isHeli) next.descend = pressed;
+        else next.pitchDown = pressed;
+      } else if (customAction === 'turnLeft') {
+        next.turnLeft = pressed;
+      } else if (customAction === 'turnRight') {
+        next.turnRight = pressed;
+      } else if (customAction === 'throttleUp') {
+        next.throttleUp = pressed;
+      } else if (customAction === 'throttleDown') {
+        next.throttleDown = pressed;
+      } else if (customAction === 'brake') {
+        next.brake = pressed;
+      } else {
+        switch (code) {
+          case 'ArrowUp':
+            if (isHeli) next.ascend = pressed;
+            else next.pitchUp = pressed;
+            break;
+          case 'ArrowDown':
+            if (isHeli) next.descend = pressed;
+            else next.pitchDown = pressed;
+            break;
+          case 'ArrowLeft':
+            next.turnLeft = pressed;
+            break;
+          case 'ArrowRight':
+            next.turnRight = pressed;
+            break;
+          case 'PageUp':
+            next.throttleUp = pressed;
+            break;
+          case 'PageDown':
+            next.throttleDown = pressed;
+            break;
+          case 'KeyQ':
+            next.ascend = pressed;
+            break;
+          case 'KeyE':
+            next.descend = pressed;
+            break;
+          default:
+            return;
+        }
       }
 
       e.preventDefault();
@@ -1966,6 +2250,11 @@ export default function App() {
     setSkillsModalOpen(false);
     setBlackboxModalOpen(false);
     setFlightManualOpen(false);
+    activeEmergencyRef.current = null;
+    setActiveEmergency(null);
+    lightningRef.current = INITIAL_LIGHTNING_STATE;
+    setLightningState(INITIAL_LIGHTNING_STATE);
+    lastLightningUiFlashRef.current = 0;
     setPilotInput(DEFAULT_PILOT_INPUT);
     if (selectedVehicle) {
       globeRef.current?.flyToLocation(
@@ -2078,6 +2367,8 @@ export default function App() {
         return recoverCrashedVehicle(v, gElev);
       }),
     );
+    activeEmergencyRef.current = null;
+    setActiveEmergency(null);
     setPilotInput(DEFAULT_PILOT_INPUT);
   }, []);
 
@@ -2541,8 +2832,210 @@ export default function App() {
           : v,
       ),
     );
+    activeEmergencyRef.current = null;
+    setActiveEmergency(null);
     setCopilotCaption('Airframe repaired, gear inspected & turbines restarted');
   }, []);
+
+  const handleTriggerEmergency = useCallback((type: EmergencyFailureType) => {
+    pilotAudioRef.current?.unlock();
+    const next = createEmergencyState(type, simTimeRef.current);
+    activeEmergencyRef.current = next;
+    setActiveEmergency(next);
+    setCopilotCaption(`${next.shortCode}: ${next.checklistHint}`);
+  }, []);
+
+  const handleClearEmergency = useCallback(() => {
+    activeEmergencyRef.current = null;
+    setActiveEmergency(null);
+    setVehicles((prev) =>
+      prev.map((v) =>
+        v.id === selectedVehicleIdRef.current
+          ? {
+              ...v,
+              engineFailed: false,
+              engineFlameout: false,
+              gearDamaged: false,
+              status: v.crashed ? v.status : 'Systems restored',
+            }
+          : v,
+      ),
+    );
+    setCopilotCaption('Emergency cleared — all flight systems restored');
+  }, []);
+
+  const handleCarrierApproach = useCallback(() => {
+    pilotAudioRef.current?.unlock();
+    const spawn = computeCarrierApproachSpawn(CARRIER_CVN_78, 2850);
+    catapultStartSecRef.current = null;
+    setCarrierNotice(null);
+    activeEmergencyRef.current = null;
+    setActiveEmergency(null);
+    setVehicles((prev) =>
+      prev.map((v) =>
+        v.id === selectedVehicleIdRef.current
+          ? {
+              ...v,
+              lat: spawn.lat,
+              lng: spawn.lng,
+              altitudeM: spawn.altitudeM,
+              aglM: spawn.altitudeM,
+              headingDeg: spawn.headingDeg,
+              pitchDeg: spawn.pitchDeg,
+              rollDeg: 0,
+              speedKnots: spawn.speedKnots,
+              speedKmh: Math.round(spawn.speedKnots * 1.852),
+              throttle: 52,
+              flapsDeg: 25,
+              landingGearState: 'down',
+              landingGearTarget: 'down',
+              crashed: false,
+              crashReason: null,
+              status: 'CVN-78 FINAL APPROACH',
+            }
+          : v,
+      ),
+    );
+    setCopilotCaption('CVN-78 Ball — on glide slope, watch wires 1–4');
+  }, []);
+
+  const handleCatapultLaunch = useCallback(() => {
+    pilotAudioRef.current?.unlock();
+    const spawn = computeCatapultSpawn(CARRIER_CVN_78);
+    catapultStartSecRef.current = simTimeRef.current;
+    setCarrierNotice(null);
+    activeEmergencyRef.current = null;
+    setActiveEmergency(null);
+    setVehicles((prev) =>
+      prev.map((v) =>
+        v.id === selectedVehicleIdRef.current
+          ? {
+              ...v,
+              lat: spawn.lat,
+              lng: spawn.lng,
+              altitudeM: spawn.altitudeM,
+              aglM: 2.2,
+              headingDeg: spawn.headingDeg,
+              pitchDeg: 0,
+              rollDeg: 0,
+              speedKnots: 0,
+              speedKmh: 0,
+              throttle: 100,
+              landingGearState: 'down',
+              landingGearTarget: 'down',
+              crashed: false,
+              crashReason: null,
+              status: 'CATAPULT TENSION · LAUNCHING',
+            }
+          : v,
+      ),
+    );
+    setCopilotCaption('Shooter clear — steam catapult launch initiated!');
+  }, []);
+
+  const handleToggleWingman = useCallback(() => {
+    const active = vehiclesStateRef.current.find((v) => v.id === selectedVehicleIdRef.current);
+    if (!active) return;
+    setWingman((prev) => {
+      if (prev?.enabled) {
+        wingmanRef.current = null;
+        return null;
+      }
+      const created = createWingmanState(active, prev?.formation ?? 'echelon-right', true);
+      wingmanRef.current = created;
+      playDopplerFlyby({ speedMps: Math.max(80, active.speedKnots * 0.514), closestDistM: 60, muted: audioMutedRef.current });
+      return created;
+    });
+  }, []);
+
+  const handleSetWingmanFormation = useCallback((formation: WingmanFormation) => {
+    setWingman((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, formation };
+      wingmanRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const handleChangeInputBindings = useCallback((next: InputBindingConfig) => {
+    inputBindingsRef.current = next;
+    setInputBindings(next);
+    saveInputBindings(next);
+  }, []);
+
+  const handleResetInputBindings = useCallback(() => {
+    const reset = resetInputBindings();
+    inputBindingsRef.current = reset;
+    setInputBindings(reset);
+  }, []);
+
+  const handleSelectLaunchScenario = useCallback(
+    (scenario: LaunchScenarioId) => {
+      pilotAudioRef.current?.unlock();
+      setShowSplash(false);
+      setSplashLaunching(false);
+      setFlightManualOpen(false);
+      setAppMode('pilot');
+      const fighter =
+        vehiclesStateRef.current.find((v) => v.type === 'fighter') ??
+        vehiclesStateRef.current.find((v) => v.type === 'aeroplane') ??
+        vehiclesStateRef.current[0];
+      if (fighter) {
+        setSelectedVehicleId(fighter.id);
+      }
+
+      if (scenario === 'carrier-trap') {
+        setEnvironment((prev) => ({
+          ...prev,
+          weather: 'clouds',
+          timeOfDayHours: 16.5,
+          pilotCameraView: 'chase',
+        }));
+        window.setTimeout(() => handleCarrierApproach(), 120);
+      } else if (scenario === 'storm-approach') {
+        setEnvironment((prev) => ({
+          ...prev,
+          weather: 'storm',
+          timeOfDayHours: 19.5,
+          pilotCameraView: 'cockpit',
+        }));
+        setCopilotCaption('Storm Approach active — WXR radar sweeping, watch for lightning');
+      } else if (scenario === 'night-aurora') {
+        setEnvironment((prev) => ({
+          ...prev,
+          weather: 'clear',
+          timeOfDayHours: 23.0,
+          pilotCameraView: 'chase',
+        }));
+        if (fighter) {
+          setVehicles((prev) =>
+            prev.map((v) =>
+              v.id === fighter.id
+                ? { ...v, lat: 64.15, lng: -21.95, altitudeM: 2400, aglM: 2200, speedKnots: 260 }
+                : v,
+            ),
+          );
+        }
+        setCopilotCaption('Northern sky — Aurora Borealis active over high latitudes');
+      } else if (scenario === 'mach-freeflight') {
+        setEnvironment((prev) => ({
+          ...prev,
+          weather: 'clear',
+          timeOfDayHours: 14.5,
+          pilotCameraView: 'chase',
+        }));
+        if (fighter) {
+          const fast = { ...fighter, speedKnots: 620, speedKmh: 1148, throttle: 96, altitudeM: 3200 };
+          setVehicles((prev) => prev.map((v) => (v.id === fighter.id ? fast : v)));
+          const wm = createWingmanState(fast, 'finger-four', true);
+          wingmanRef.current = wm;
+          setWingman(wm);
+        }
+        setCopilotCaption('Mach sprint with VIPER-2 wingman in Finger-Four formation');
+      }
+    },
+    [handleCarrierApproach],
+  );
 
   const handleStartMission = useCallback((mission: MissionDefinition) => {
     const state = startMissionState(mission);
@@ -3305,6 +3798,7 @@ export default function App() {
         replayAnchorSample={replayAnchorSample}
         ghostApproachSamples={showBestGhost ? activeGhostRecord?.samples ?? null : null}
         ghostApproachSample={activeGhostSample}
+        wingman={wingman}
         spectatingPlayer={spectatingPlayer}
         spectatorMode={spectatorMode}
         adaptiveQuality={adaptiveQuality}
@@ -3331,6 +3825,16 @@ export default function App() {
             setShowSplash(false);
             setSplashLaunching(false);
           }}
+          onSelectScenario={handleSelectLaunchScenario}
+        />
+      )}
+
+      {/* Aurora Borealis & Meteor Streaks Night Sky Overlay */}
+      {!showSplash && (
+        <NightSkyOverlay
+          active={true}
+          timeOfDayHours={environment.timeOfDayHours}
+          lat={selectedVehicle?.lat ?? telemetry.lat}
         />
       )}
 
@@ -3545,6 +4049,17 @@ export default function App() {
             onShareChallenge={handleShareChallenge}
             canWatchLastReplay={Boolean(lastTouchdown && loadApproachReplay(lastTouchdown.id))}
             onWatchReplay={handleWatchLandingReplay}
+            activeEmergency={activeEmergency}
+            onTriggerEmergency={handleTriggerEmergency}
+            onClearEmergency={handleClearEmergency}
+            onCarrierApproach={handleCarrierApproach}
+            onCatapultLaunch={handleCatapultLaunch}
+            wingman={wingman}
+            onToggleWingman={handleToggleWingman}
+            onSetWingmanFormation={handleSetWingmanFormation}
+            inputBindings={inputBindings}
+            onChangeInputBindings={handleChangeInputBindings}
+            onResetInputBindings={handleResetInputBindings}
           />
           <PilotProficiencyModal
             open={skillsModalOpen}
@@ -3555,6 +4070,85 @@ export default function App() {
             onClose={() => setSkillsModalOpen(false)}
           />
           <FlightManualModal open={flightManualOpen} onClose={handleCloseFlightManual} />
+          <CockpitWeatherOverlay
+            active={appMode === 'pilot' && environment.pilotCameraView === 'cockpit' && !replaySamples}
+            weather={environment.weather}
+            vehicle={selectedVehicle}
+            lightning={lightningState}
+            emergencyActive={Boolean(activeEmergency)}
+          />
+          {appMode === 'pilot' &&
+            environment.pilotCameraView !== 'cockpit' &&
+            !replaySamples &&
+            lightningState.flashIntensity > 0.06 && (
+              <div
+                aria-hidden="true"
+                className="fixed inset-0 z-20 pointer-events-none"
+                style={{
+                  background: `radial-gradient(ellipse at ${Math.round(lightningState.boltX * 100)}% 14%, rgba(226,242,255,${(lightningState.flashIntensity * 0.42).toFixed(3)}) 0%, rgba(186,230,253,${(lightningState.flashIntensity * 0.14).toFixed(3)}) 45%, transparent 80%)`,
+                }}
+              />
+            )}
+          {appMode === 'pilot' && activeEmergency && !replaySamples && (
+            <div
+              data-testid="emergency-warning-banner"
+              role="alert"
+              className={`fixed top-[60px] left-1/2 -translate-x-1/2 z-40 max-w-[min(560px,calc(100vw-24px))] hud-glass-elevated rounded-xl px-3.5 py-2 flex items-center gap-3 pointer-events-auto border ${
+                activeEmergency.severity === 'warning'
+                  ? 'border-rose-400/70 bg-rose-950/88 text-rose-100'
+                  : 'border-amber-400/70 bg-amber-950/88 text-amber-100'
+              }`}
+            >
+              <AlertTriangle
+                className={`w-4 h-4 shrink-0 ${
+                  activeEmergency.severity === 'warning' ? 'text-rose-300' : 'text-amber-300'
+                }`}
+                aria-hidden="true"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono-tabular text-[11px] font-bold tracking-wider uppercase">
+                    {activeEmergency.shortCode}
+                  </span>
+                  <span className="text-[11px] font-semibold text-white truncate">
+                    {activeEmergency.label}
+                  </span>
+                </div>
+                <p className="text-[10.5px] leading-snug opacity-90 truncate sm:whitespace-normal">
+                  {activeEmergency.checklistHint}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleClearEmergency}
+                data-testid="emergency-clear-btn"
+                className="shrink-0 px-2.5 py-1 rounded-lg bg-white/12 hover:bg-white/22 border border-white/20 text-[11px] font-semibold text-white cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+          {appMode === 'pilot' && carrierNotice && !replaySamples && (
+            <div
+              data-testid="carrier-trap-banner"
+              className="fixed top-[108px] left-1/2 -translate-x-1/2 z-40 hud-glass-elevated rounded-xl px-4 py-1.5 border border-cyan-400/60 bg-slate-950/90 text-cyan-100 font-mono-tabular text-xs font-bold tracking-wider uppercase pointer-events-none"
+            >
+              CVN-78 · {carrierNotice.label}
+            </div>
+          )}
+          {appMode === 'pilot' && liveMeatball?.active && !replaySamples && (
+            <CarrierMeatballHud meatball={liveMeatball} deckPose={liveDeckPose} />
+          )}
+          {appMode === 'pilot' && selectedVehicle && !replaySamples && (
+            <WeatherRadarWidget
+              active={environment.weather !== 'clear'}
+              lat={selectedVehicle.lat}
+              lng={selectedVehicle.lng}
+              headingDeg={selectedVehicle.headingDeg}
+              weather={environment.weather}
+              simTimeSec={simTimeRef.current}
+            />
+          )}
         </>
       )}
 
@@ -3582,6 +4176,8 @@ export default function App() {
           }
           onToggleGhostOverlay={() => setShowBestGhost((g) => !g)}
           onShareReplay={handleShareReplay}
+          isRecordingClip={isRecordingClip}
+          onToggleRecordClip={handleToggleRecordClip}
           onTogglePlay={() => {
             if (replayIndex >= replaySamples.length - 1) setReplayIndex(0);
             setReplayPlaying((p) => !p);
@@ -3644,6 +4240,23 @@ export default function App() {
             <span className="text-slate-400 uppercase">Surface</span>
             <span className="text-white font-semibold">{liveSurfaceGrip.label}</span>
             <span className="text-cyan-300">μ {liveSurfaceGrip.frictionCoeff.toFixed(2)}</span>
+            {liveThermals && (
+              <span
+                className={
+                  liveThermals.brakeFadeFactor < 0.94
+                    ? 'text-rose-300 font-semibold'
+                    : 'text-slate-300'
+                }
+              >
+                BRK {liveThermals.brakeTempC}°C
+              </span>
+            )}
+            {liveThermals && liveThermals.brakeFadeFactor < 0.94 && (
+              <span className="text-rose-300 font-bold uppercase">Fade</span>
+            )}
+            {liveThermals?.aquaplaneActive && (
+              <span className="text-amber-300 font-bold uppercase">Aquaplane</span>
+            )}
           </div>
         )}
 
