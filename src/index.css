@@ -1,0 +1,504 @@
+@import "tailwindcss";
+@import "cesium/Build/Cesium/Widgets/widgets.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    background-color: #090d14;
+    color: #f1f5f9;
+    overflow: hidden;
+  }
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Cohesive High-Contrast Glass System for Explorer & Pilot HUDs (zero full-canvas backdrop-blur stalls) */
+.hud-glass {
+  background: linear-gradient(180deg, rgba(10, 16, 28, 0.90) 0%, rgba(6, 10, 18, 0.88) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 10px 28px rgba(2, 6, 14, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.hud-glass-elevated {
+  background: linear-gradient(180deg, rgba(15, 23, 38, 0.94) 0%, rgba(8, 13, 22, 0.92) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 20px 54px rgba(2, 6, 14, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.11);
+}
+
+main[data-software-gl='true'] .hud-glass,
+main[data-software-gl='true'] .hud-glass-elevated,
+main[data-app-mode='pilot'] .hud-glass {
+  background: linear-gradient(180deg, rgba(10, 16, 28, 0.93) 0%, rgba(6, 10, 18, 0.91) 100%);
+}
+
+.hud-btn {
+  transition:
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms ease,
+    transform 120ms ease,
+    box-shadow 150ms ease;
+}
+
+.hud-btn:hover:not(:disabled) {
+  transform: translateY(-0.5px);
+}
+
+.hud-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.hud-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.75);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Keep Cesium canvas clean without default credit banner cluttering our custom HUD */
+.cesium-widget-credits {
+  display: none !important;
+}
+
+.cesium-viewer,
+.cesium-widget,
+.cesium-widget canvas {
+  width: 100%;
+  height: 100%;
+  outline: none !important;
+}
+
+.terra-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.terra-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.terra-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 3px;
+}
+
+.terra-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+@keyframes orbitalSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes orbitalSpinReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+.animate-orbital-spin {
+  animation: orbitalSpin 1.1s linear infinite;
+  will-change: transform;
+}
+
+.animate-orbital-slow {
+  animation: orbitalSpin 38s linear infinite;
+  transform-origin: center;
+  transform-box: fill-box;
+  will-change: transform;
+}
+
+.animate-orbital-reverse {
+  animation: orbitalSpinReverse 52s linear infinite;
+  transform-origin: center;
+  transform-box: fill-box;
+  will-change: transform;
+}
+
+.animate-radar-sweep {
+  animation: orbitalSpin 6.5s linear infinite;
+  transform-origin: center;
+  will-change: transform;
+}
+
+@keyframes rotorSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-rotor {
+  animation: rotorSpin 0.22s linear infinite;
+  will-change: transform;
+}
+
+@keyframes hudSlideDownFade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hudSlideLeftFade {
+  from {
+    opacity: 0;
+    transform: translate3d(-18px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hudSlideRightFade {
+  from {
+    opacity: 0;
+    transform: translate3d(18px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hudSlideUpFade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hudPanelPop {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+.hud-enter-top {
+  animation: hudSlideDownFade 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.hud-enter-left {
+  animation: hudSlideLeftFade 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.hud-enter-right {
+  animation: hudSlideRightFade 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.hud-enter-bottom {
+  animation: hudSlideUpFade 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.hud-enter-pop {
+  animation: hudPanelPop 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.hud-stagger-1 {
+  animation-delay: 45ms;
+}
+
+.hud-stagger-2 {
+  animation-delay: 95ms;
+}
+
+.hud-stagger-3 {
+  animation-delay: 145ms;
+}
+
+.hud-stagger-4 {
+  animation-delay: 195ms;
+}
+
+/* Smooth GPU-composited rolling vertical digit ticker */
+.ticker-digit-viewport {
+  display: inline-block;
+  height: 1.15em;
+  line-height: 1.15em;
+  overflow: hidden;
+  vertical-align: bottom;
+}
+
+.ticker-digit-strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+.ticker-digit-cell {
+  height: 1.15em;
+  line-height: 1.15em;
+  text-align: center;
+}
+
+/* Realistic mechanical / EFIS cockpit rolling odometer drum for altimeter & airspeed */
+.ticker-drum-window {
+  background: linear-gradient(
+    180deg,
+    rgba(4, 8, 15, 0.96) 0%,
+    rgba(11, 18, 30, 0.92) 50%,
+    rgba(4, 8, 15, 0.96) 100%
+  );
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.78),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.78);
+  will-change: transform;
+}
+
+.ticker-shutter-blade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 52%;
+  background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+  will-change: transform;
+}
+
+.ticker-shutter-blade-top {
+  top: 0;
+  border-bottom: 1px solid rgba(251, 191, 36, 0.55);
+}
+
+.ticker-shutter-blade-bottom {
+  bottom: 0;
+  border-top: 1px solid rgba(251, 191, 36, 0.55);
+}
+
+.ticker-shutter-flag {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(245, 158, 11, 0.34),
+    rgba(245, 158, 11, 0.34) 4px,
+    rgba(15, 23, 42, 0.88) 4px,
+    rgba(15, 23, 42, 0.88) 8px
+  );
+  will-change: transform, opacity;
+}
+
+.ticker-barber-shutter {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  border-right: 1px solid rgba(255, 255, 255, 0.2);
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(16, 185, 129, 0.88),
+    rgba(16, 185, 129, 0.88) 3px,
+    rgba(9, 13, 20, 0.92) 3px,
+    rgba(9, 13, 20, 0.92) 6px
+  );
+  will-change: transform;
+}
+
+.ticker-digit-viewport-drum {
+  display: inline-block;
+  height: 1.24em;
+  line-height: 1.24em;
+  overflow: hidden;
+  vertical-align: bottom;
+  mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
+}
+
+.ticker-digit-strip-drum {
+  display: flex;
+  flex-direction: column;
+  transition: transform 320ms cubic-bezier(0.22, 1.22, 0.36, 1);
+  will-change: transform;
+}
+
+.ticker-digit-cell-drum {
+  height: 1.24em;
+  line-height: 1.24em;
+  min-width: 0.62em;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-orbital-spin,
+  .animate-orbital-slow,
+  .animate-orbital-reverse,
+  .animate-radar-sweep,
+  .animate-rotor,
+  .hud-enter-top,
+  .hud-enter-left,
+  .hud-enter-right,
+  .hud-enter-bottom,
+  .hud-enter-pop {
+    animation: none;
+  }
+
+  .ticker-digit-strip,
+  .ticker-digit-strip-drum,
+  .ticker-shutter-blade,
+  .ticker-shutter-flag,
+  .ticker-barber-shutter,
+  .hud-spring-tape,
+  .hud-spring-needle,
+  .hud-spring-bezel,
+  .hud-neon-indicator,
+  .hud-neon-dot {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* Dedicated Night-Vision (NVG) Green Phosphor Monochrome Filter for EFIS & HUD */
+.nvg-efis-active {
+  filter: grayscale(100%) sepia(100%) hue-rotate(76deg) saturate(3.2) brightness(1.06) contrast(1.14);
+  transition: filter 160ms ease-out;
+}
+
+.nvg-phosphor-vignette {
+  background:
+    radial-gradient(circle at 50% 50%, rgba(34, 197, 94, 0.04) 36%, rgba(6, 78, 36, 0.22) 74%, rgba(1, 14, 5, 0.62) 100%),
+    repeating-linear-gradient(
+      to bottom,
+      rgba(74, 222, 128, 0.035) 0px,
+      rgba(74, 222, 128, 0.035) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+}
+
+@keyframes windshearPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.74;
+    transform: scale(1.015);
+  }
+}
+
+.windshear-alert-pulse {
+  animation: windshearPulse 0.65s ease-in-out infinite;
+}
+
+/* Smooth GPU-composited CSS transition springs for HUD compass & altimeter tapes */
+.hud-spring-tape {
+  transition:
+    transform 240ms cubic-bezier(0.22, 1.32, 0.36, 1),
+    opacity 200ms ease-out;
+  will-change: transform;
+}
+
+.hud-spring-needle {
+  transition: transform 260ms cubic-bezier(0.22, 1.36, 0.36, 1);
+  will-change: transform;
+}
+
+.hud-spring-bezel {
+  transition:
+    transform 280ms cubic-bezier(0.22, 1.32, 0.36, 1),
+    border-color 200ms ease,
+    box-shadow 260ms ease;
+  will-change: transform;
+}
+
+@keyframes hudNeonGlowPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.12);
+    filter: brightness(1.22);
+  }
+}
+
+.hud-neon-indicator {
+  --hud-neon-color: #34d399;
+  --hud-neon-glow: rgba(52, 211, 153, 0.78);
+  border: 1px solid color-mix(in srgb, var(--hud-neon-color) 65%, transparent);
+  background: rgba(6, 11, 20, 0.88);
+  box-shadow:
+    0 0 12px color-mix(in srgb, var(--hud-neon-glow) 52%, transparent),
+    inset 0 0 8px color-mix(in srgb, var(--hud-neon-glow) 22%, transparent);
+  transition:
+    border-color 220ms ease,
+    box-shadow 260ms cubic-bezier(0.22, 1.32, 0.36, 1),
+    transform 220ms cubic-bezier(0.22, 1.32, 0.36, 1);
+}
+
+.hud-neon-dot {
+  background-color: var(--hud-neon-color);
+  box-shadow:
+    0 0 6px var(--hud-neon-color),
+    0 0 12px var(--hud-neon-glow);
+  transition:
+    background-color 200ms ease,
+    box-shadow 220ms ease,
+    transform 220ms cubic-bezier(0.22, 1.32, 0.36, 1);
+}
+
+.hud-neon-indicator--pulse .hud-neon-dot {
+  animation: hudNeonGlowPulse 1.15s ease-in-out infinite;
+}
+

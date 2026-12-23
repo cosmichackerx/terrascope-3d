@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TerraScope 3D — Satellite Terrain & Multi-Vehicle Explorer</title>
+    <link rel="icon" type="image/png" sizes="512x512" href="/terrascope-icon.png" />
+    <link rel="apple-touch-icon" href="/terrascope-icon.png" />
+    <meta
+      name="description"
+      content="Explore real-time 3D satellite terrain with dynamic weather, day-to-night atmospheric lighting, 3D waypoint routing, and an interactive plane, helicopter, boat, car, and bike simulator with live radar, telemetry, and offline caching."
+    />
+    <meta property="og:title" content="TerraScope 3D — Satellite Terrain & Multi-Vehicle Explorer" />
+    <meta
+      property="og:description"
+      content="Explore real-time 3D satellite terrain with dynamic weather, day-to-night atmospheric lighting, 3D waypoint routing, and an interactive plane, helicopter, boat, car, and bike simulator with live radar, telemetry, and offline caching."
+    />
+    <meta property="og:image" content="/terrascope-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      window.CESIUM_BASE_URL = '/cesiumStatic/';
+    </script>
+  </head>
+  <body class="bg-[#090d14] text-slate-100 antialiased overflow-hidden select-none">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
