@@ -13,16 +13,16 @@ Real-time 3D satellite globe, flight simulator, and multi-vehicle explorer built
 ## Development
 
 ```bash
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 
 ## Checks & Build
 
 ```bash
-npm run lint
-npx tsx --test src/geo/upgrades.test.ts src/geo/wasmKernels.test.ts src/geo/geodesy.test.ts src/geo/rapierPhysics.test.ts
-npm run build
+bun run lint
+bunx tsx --test src/geo/upgrades.test.ts src/geo/wasmKernels.test.ts src/geo/geodesy.test.ts src/geo/rapierPhysics.test.ts
+bun run build
 ```
 
 ## Persistence
